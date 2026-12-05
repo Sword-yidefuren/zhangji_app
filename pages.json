@@ -1,0 +1,19 @@
+{
+  "pages": [
+    { "path": "pages/handheld/handheld",           "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/meter-reading",      "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/carrier-detect",     "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/route-freeze",       "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/meter-search",       "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/noise-evaluate",     "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/business-frame",     "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/terminal-manage",    "style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/mobile-concentrator","style": { "navigationStyle": "custom" } },
+    { "path": "pages/handheld/param-config",       "style": { "navigationStyle": "custom" } }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarBackgroundColor": "#F8F8F8",
+    "backgroundColor": "#F8F8F8"
+  }
+}
