@@ -2,7 +2,7 @@ import { BluetoothManager } from "./bluetooth-manager";
 
 // ★ 修复C: 运行时获取活跃BM实例，不再依赖legacy默认导出
 function getActiveBM() {
-  return uni.$debugBM || uni.$handheldBM || uni.$antiTheftBM;
+  return uni.$handheldBM || uni.$debugBM || uni.$antiTheftBM;
 }
 
 class BluetoothScanner {
@@ -36,18 +36,13 @@ class BluetoothScanner {
 
       // 使用手动输入连接方式
       const bm = getActiveBM();
-      const result = await this.connectByManualInput(deviceName);
-      
-      // 连接成功后触发全局事件，通知UI更新
-      if (bm) {
-        // 设置连接设备信息
-        bm.setConnectedDeviceInfo(result.deviceId, '扫码连接设备');
-        
-        // 触发连接状态变化事件（在设置设备信息之后）
-        bm.emit('connectionStateChange', true);
+      await this.connectByManualInput(deviceName);
+      const deviceId = bm && bm.connectedDevice;
+      if (!deviceId) {
+        throw new Error('连接后未取得设备 ID');
       }
-      
-      return result;
+      bm.setConnectedDeviceInfo(deviceId, deviceName);
+      return { deviceId, deviceName };
     } catch (error) {
       throw new Error(`扫码连接失败: ${error.message}`);
     }

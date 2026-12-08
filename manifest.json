@@ -1,6 +1,6 @@
 {
     "name" : "掌机国网",
-    "appid" : "",
+    "appid" : "__UNI__5E51999",
     "description" : "掌机·国网 独立 App（Android / 鸿蒙）",
     "versionName" : "1.0.0",
     "versionCode" : "100",
@@ -15,7 +15,10 @@
             "autoclose" : true,
             "delay" : 0
         },
-        "modules" : {},
+        "modules" : {
+            "Bluetooth" : {},
+            "Barcode" : {}
+        },
         "distribute" : {
             "android" : {
                 "minSdkVersion" : 21,
@@ -40,7 +43,8 @@
                     "bluetooth" : {
                         "description" : "用于连接掌机设备读写电表"
                     }
-                }
+                },
+                "dSYMs" : false
             },
             "sdkConfigs" : {}
         }
