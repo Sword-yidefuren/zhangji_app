@@ -2,8 +2,8 @@
     "name" : "掌机国网",
     "appid" : "__UNI__5E51999",
     "description" : "掌机·国网 独立 App（Android / 鸿蒙）",
-    "versionName" : "1.0.0",
-    "versionCode" : "100",
+    "versionName" : "1.0.1",
+    "versionCode" : "101",
     "transformPx" : false,
     "app-plus" : {
         "usingComponents" : true,
