@@ -944,7 +944,8 @@ class BluetoothManager {
       return;
     }
 
-    // 长帧分包连续发送（Android + iOS 统一路径，间隔 0ms）
+    // Android BLE 写回调与底层发送完成并不总同步；分包之间留出处理时间，
+    // 避免紧接着写下一段时原生层返回写入失败。
     console.log(`【分包发送】总长度 ${totalLength} 字节，按 ${CHUNK_SIZE}B 分包...`);
     let offset = 0;
     const sendNextPacket = () => {
@@ -962,7 +963,7 @@ class BluetoothManager {
         value: packetBuffer,
         success: () => {
           offset += packetLength;
-          sendNextPacket(); // 间隔 0ms，连续发送
+          setTimeout(sendNextPacket, 100); // 给 Android BLE 底层写入队列释放时间
         },
         fail: (err) => {
           console.error(`【分包发送失败】偏移 ${offset}:`, err);

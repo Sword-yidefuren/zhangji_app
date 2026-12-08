@@ -133,6 +133,7 @@ import {
   parse53SubPackets,
   parse698FrozenEnergy,
 } from '@/common/meter-protocol.js';
+import { extract645Frames } from '@/common/app-645-bundle.js';
 
 // 645/698 常量、协议工具、组帧、698 解析已抽到 common/meter-protocol.js（上方 import 引入）
 
@@ -142,13 +143,12 @@ import {
 const MIN_FRAME_GAP_MS = 200;     // 相邻下行帧的最小间隔
 const CHAIN_TIMEOUT_MS = 3000;    // 单个链任务（逐表补读）回包超时
 const SEG53_TIMEOUT_MS = 25000;   // 0x53 分组回包超时（实测 5~10s，需留足余量）
-// 冻结链每步回包超时：现场信道慢，宁可久等也不要误判"数据不完整"（用户 2026-09-14 指定 10s）。
-// ⚠️ 代价：某帧真丢失时，这块表要空等满 10s 才出占位、下一块表才开始；表数多时总耗时会线性累加。
-// 想更激进就调这一个值（补读链的 CHAIN_TIMEOUT_MS 不受影响）。
-const FROZEN_TIMEOUT_MS = 10000;
+// 独立 App 实际日志中 0x52 响应可延迟超过 10 秒；冻结三步链每步给足回包时间。
+// 真丢帧时该表可能等满 30 秒再推进，避免载波慢时连续重发造成冲突。
+const FROZEN_TIMEOUT_MS = 30000;
 // 抄读兜底超时：单帧抄读（电压/电流/当前电量/698）发送后若无回包，此时间后判定失败，
 // 避免界面一直卡在「正在抄读中」。冻结链自身有超时，不走此兜底。
-const READ_GUARD_MS = 12000;
+const READ_GUARD_MS = 30000; // 现场 0x52 回包曾在 11 秒以上到达
 
 export default {
   components: {},
@@ -192,6 +192,7 @@ export default {
       reading: false,           // 抄读进行中（按钮文字「抄读中...」+ 结果框底部状态行）
       readStatus: '',           // 状态行：'' 无 / 'reading' 抄读中 / 'failed' 抄读失败
       _readGuardTimer: null,    // 抄读兜底超时句柄
+      _lastBleWriteError: '',   // 最近一次原生蓝牙写入错误
       // ===== 0x22 搜表（从反窃电页迁入） =====
       nodeList: [],             // 侦听到的节点列表（mac/nid/rssi）
       selectedNodes: [],        // 勾选待插入的节点 mac
@@ -551,12 +552,14 @@ export default {
       const did = bm.getConnectionStatus().connectedDevice;
       if (!did) { this.addMeterLog(' 发送中止：未取到 deviceId', true); return false; }
       this._lastSentFrame = frame;  // 缓存最新发送帧，供 DAR=2 重试使用
+      this._lastBleWriteError = '';
       try {
         const hexStr = Array.from(frame).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
         await bm.sendCommandToDevice(did, hexStr);
         return true;
       } catch(e) {
         const reason = (e && (e.errMsg || e.message)) || String(e);
+        this._lastBleWriteError = reason;
         this.addMeterLog(` 蓝牙写入失败: ${reason}`, true);
         console.error('发送失败:', e);
         return false;
@@ -652,7 +655,8 @@ export default {
       this._armReadGuard(type, addr);   // 兜底：无回包/解析失败时也能结束「正在抄读中」
       if (!(await this._sendCmd(v2Frame))) {
         this._pendingMeterQueue = [];
-        this._writeMeterResult(addr, type, '抄读失败 (蓝牙发送失败)', meta.label, '');
+        const detail = (this._lastBleWriteError || '').slice(0, 80);
+        this._writeMeterResult(addr, type, `抄读失败 (蓝牙发送失败${detail ? ': ' + detail : ''})`, meta.label, '');
       }
     },
 
@@ -904,29 +908,28 @@ export default {
       if (data.length < 8) { this.addMeterLog('响应数据过短', true); return; }
       const addrHex = bytesToHexNoSpace(data.slice(0, 6));
       const pType = data[6];
+      // 掌机在连续抄读后可能以 FF 携带两段完整 645 回包（现场抓包：电压+电流）。
+      // 优先按帧内 DI 找本次请求项，不能把 FF 当 698 去找 GetResponse。
+      if (pType === 0xFF) {
+        const selectedMeter = this.meterNumbers.find(m => (m.addr || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase() === addrHex);
+        if (!selectedMeter || selectedMeter.protocol === '698') {
+          this.addMeterLog(` 忽略非当前645表的组合回包: ${addrHex}`, true);
+          return;
+        }
+        const frames = extract645Frames(data.slice(7));
+        const expectedKey = this._currentMeterReq && this._currentMeterReq.key;
+        const matched = frames.find(frame => {
+          const meta = lookupMeta645(frame);
+          return meta && meta.key === expectedKey && bytesToHexNoSpace(frame.slice(1, 7).reverse()) === addrHex;
+        });
+        this.addMeterLog(` 电表: ${addrHex}  组合回包: ${frames.length} 帧645${matched ? `，匹配${expectedKey}` : '，无当前请求项'}`);
+        if (matched) this._handle645Response(matched, addrHex);
+        return;
+      }
       this.addMeterLog(` 电表: ${addrHex}  协议: ${pType === 0x02 ? 'DLT645' : 'DLT698'}`);
 
       if (pType === 0x02) {
-        const pure645 = stripWakeupFE(data.slice(7));
-        if (pure645.length < 12 || pure645[0] !== 0x68 || pure645[7] !== 0x68) {
-          this.addMeterLog(' 645 剥壳失败', true);
-          return;
-        }
-        const ctrlCode = pure645[8];
-        const dataLen = pure645[9];
-        console.log('[DEBUG_645] ctrlCode=0x' + ctrlCode.toString(16) + ' dataLen=' + dataLen + ' len=' + pure645.length + ' addrHex=' + addrHex);
-        let reqItem = lookupMeta645(pure645) || this._currentMeterReq;
-        if (!reqItem) {
-          this.addMeterLog('DI 反查失败，丢弃', true);
-          return;
-        }
-        reqItem = { ...reqItem };
-        if (this._currentMeterReq && this._currentMeterReq.pendingCacheKey) {
-          reqItem.phase = this._currentMeterReq.phase;
-          reqItem.pendingCacheKey = this._currentMeterReq.pendingCacheKey;
-          reqItem.label = reqItem.label || this._currentMeterReq.label;
-        }
-        this._parseMeterValue645(pure645, dataLen, addrHex, reqItem);
+        this._handle645Response(data.slice(7), addrHex);
         return;
       }
 
@@ -989,6 +992,27 @@ export default {
         this.addMeterLog(` [表号:${addrHex}] ${meta698.label}: ${parsed.error || '解析失败'}`, true);
         this._writeMeterResult(addrHex, meta698.key || this.activeActionBtn, parsed.error || '解析失败', meta698.label || '数据', '');
       }
+    },
+
+    _handle645Response(bytes, addrHex) {
+      const pure645 = stripWakeupFE(bytes);
+      if (pure645.length < 12 || pure645[0] !== 0x68 || pure645[7] !== 0x68) {
+        this.addMeterLog(' 645 剥壳失败', true);
+        return;
+      }
+      const dataLen = pure645[9];
+      let reqItem = lookupMeta645(pure645) || this._currentMeterReq;
+      if (!reqItem) {
+        this.addMeterLog('DI 反查失败，丢弃', true);
+        return;
+      }
+      reqItem = { ...reqItem };
+      if (this._currentMeterReq && this._currentMeterReq.pendingCacheKey) {
+        reqItem.phase = this._currentMeterReq.phase;
+        reqItem.pendingCacheKey = this._currentMeterReq.pendingCacheKey;
+        reqItem.label = reqItem.label || this._currentMeterReq.label;
+      }
+      this._parseMeterValue645(pure645, dataLen, addrHex, reqItem);
     },
 
     // ========== 698 响应解析 / BCD / 错误码（转发到公共模块） ==========
