@@ -10,7 +10,10 @@
     <view class="ble-drawer-panel" :style="{ height: panelHeight }">
       <view class="ble-drawer-head">
         <text class="ble-drawer-title">{{ title }}</text>
-        <text class="ble-drawer-close" @click="close">关闭</text>
+        <view class="ble-drawer-actions">
+          <text v-if="connected" class="ble-drawer-disconnect" @click="disconnect">断开掌机</text>
+          <text class="ble-drawer-close" @click="close">关闭</text>
+        </view>
       </view>
 
       <scroll-view class="ble-drawer-body" scroll-y="true">
@@ -80,7 +83,8 @@
         visible: false,
         panelHeight: '62vh',
         // 管理器实例在 open() 时按当前页面路由解析（此时页面一定是栈顶，结果最准）
-        managerRef: null
+        managerRef: null,
+        connected: false
       };
     },
 
@@ -104,7 +108,8 @@
       /** 打开抽屉（宿主用 this.$refs.xxx.open() 调用） */
       open() {
         this._calcHeight();
-        if (!this.managerRef) this.managerRef = resolveBluetoothManager();
+        if (!this.managerRef) this.managerRef = uni.$handheldBM || resolveBluetoothManager();
+        this.connected = !!(this.managerRef && this.managerRef.getConnectionStatus().isConnected);
         this.visible = true;
       },
 
@@ -118,7 +123,13 @@
         if (p && typeof p.addLog === 'function') p.addLog(dir, data, isError);
       },
 
+      disconnect() {
+        const panel = this.$refs.panel;
+        if (panel) panel.disconnectDevice();
+      },
+
       onPanelConnect(deviceId) {
+        this.connected = true;
         this.$emit('connect', deviceId);
         if (this.autoCloseOnConnect) {
           // 等「连接成功」toast 出完再收，避免抽屉一关用户没看到反馈
@@ -127,6 +138,7 @@
       },
 
       onPanelDisconnect() {
+        this.connected = false;
         this.$emit('disconnect');
       }
     }
@@ -172,6 +184,18 @@
     font-weight: 600;
     color: #2c3e50;
   }
+  .ble-drawer-actions {
+    display: flex;
+    align-items: center;
+    gap: 24rpx;
+  }
+
+  .ble-drawer-disconnect {
+    font-size: 26rpx;
+    color: #c24135;
+    padding: 12rpx 8rpx;
+  }
+
   .ble-drawer-close {
     font-size: 26rpx;
     color: #7f8c8d;

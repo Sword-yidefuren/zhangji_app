@@ -83,6 +83,7 @@
   import BluetoothWindow from '@/components/bluetooth-window.vue';
   import BleSettings from '@/components/ble-settings.vue';
   import { parseFrame, resolveBluetoothManager } from '@/common/bluetooth-context.js';
+  import { clearLastDevice } from '@/common/ble-session.js';
 
   /** 日志最多保留多少条（只裁本地展示，不动引擎里的报文日志） */
   const MAX_LOGS = 200;
@@ -262,14 +263,18 @@
           return;
         }
         const deviceName = status.connectedDeviceName || status.connectedDevice;
-        const done = () => {
+        Promise.resolve(bm.disconnectDevice()).then(() => {
+          clearLastDevice(bm.instanceName);
           this.selectedDevice = null;
           this.syncConnState();
           this.addLog('系统', `已断开与设备 ${deviceName} 的连接`);
           uni.showToast({ title: '已断开连接', icon: 'success' });
           this.$emit('disconnect');
-        };
-        Promise.resolve(bm.disconnectDevice()).then(done).catch(done);
+        }).catch((err) => {
+          this.syncConnState();
+          this.addLog('系统', `断开失败: ${(err && (err.errMsg || err.message)) || err}`, true);
+          uni.showToast({ title: '断开失败，请重试', icon: 'none' });
+        });
       }
     }
   };
