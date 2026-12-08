@@ -11,20 +11,15 @@ export function createApp() {
 	initErrorTrap(app)
 	initRuntimeLog()
 
-	// 四引擎与小程序端保持一致（App 端全部创建；掌机页只用 handheldBM）
-	// ⚠️ 这段在小程序仓库里是 #ifdef MP-WEIXIN 包着的，App 端必须无条件执行，
-	//    否则 $bluetoothManager 恒为 null，九个功能全部停在「请先连接设备」。
-	const debugBM = new BluetoothManager('debug')
+	// 独立 App 只操作掌机。一个管理器对应一个底层 BLE 通知监听器；
+	// 旧的四管理器写法在 App 端可能导致 BLE 事件监听互相覆盖或重复处理。
 	const handheldBM = new BluetoothManager('handheld')
-	const antiTheftBM = new BluetoothManager('antiTheft')
-	const relayBM = new BluetoothManager('relay')
-	uni.$debugBM = debugBM
 	uni.$handheldBM = handheldBM
-	uni.$antiTheftBM = antiTheftBM
-	uni.$relayBM = relayBM
-	app.config.globalProperties.$bluetoothManager = debugBM
+	// 兼容仍按 debug 查找管理器的共享组件；指向同一实例，不再注册额外监听器。
+	uni.$debugBM = handheldBM
+	app.config.globalProperties.$bluetoothManager = handheldBM
 	app.config.globalProperties.$dataProcessor = dataProcessor
-	console.log('[四引擎] 已就绪')
+	console.log('[掌机引擎] 已就绪')
 
 	app.mixin({
 		mounted() {

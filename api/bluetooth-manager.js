@@ -110,7 +110,11 @@ class BluetoothManager {
       const completeFrames = this.appendToRecvBuffer(res.value);
 
       if (completeFrames.length === 0) {
-        // 分包续传，帧还没拼完，不分发
+        // 保留原始通知片段。现场抓包出现「接收」但没有完整 AA 帧时，
+        // 说明通知已到达手机、问题在帧拼接；完全没有接收则先查 notify/设备链路。
+        if (res.value && res.value.byteLength) {
+          this.addPacketLog('RECV', this.bytesToHexStr(new Uint8Array(res.value)), res.deviceId);
+        }
         console.log('[帧拼接] 数据不足，等待续传...');
         console.log('========================');
         return;
@@ -472,28 +476,9 @@ class BluetoothManager {
       },
       fail: (err) => {
         console.error('断开连接失败', err);
-        // 即使断开失败，我们也重置状态
-        this.connectedDevice = null;
-        this.connectedDeviceName = null;
-        this.isConnected = false;
-        this.services = [];
-        this.characteristics.clear();
-        
-        // 清除设备缓存
-        this.clearAllDeviceCache();
-        // 清空接收缓冲区
-        this.clearRecvBuffer();
-
-          // 调用连接状态变化回调函数
-          if (this.onConnectionStateChangeCallback) {
-            this.onConnectionStateChangeCallback(this.isConnected);
-          }
-
-          // 触发连接状态变化事件
-          this.emit('connectionStateChange', this.isConnected);
-
-          reject(err);
-        }
+        // 原生接口失败时保留连接状态，以免界面误报已断开、下次无法重试。
+        reject(err);
+      }
       });
     });
   }
@@ -947,9 +932,9 @@ class BluetoothManager {
     const dataView = new Uint8Array(buffer);
     const totalLength = dataView.length;
 
-    // 短帧直接发送（≤125B，MTU-3上限内）；forceSplit=true 时跳过此捷径，
-    // 强制按 20B 分包（iOS 上 MTU 固定 20B，单包超 20B 会写失败）。
-    if (totalLength <= 125 && !forceSplit) {
+    // 默认 MTU 只保证 20B 载荷。Android 协商 128 可能失败或尚未完成；
+    // 抄表 0x52 指令常超过 20B，不能按 125B 直接写，否则日志有 SEND，设备却收不到完整帧。
+    if (totalLength <= CHUNK_SIZE && !forceSplit) {
       uni.writeBLECharacteristicValue({
         deviceId, serviceId, characteristicId,
         value: buffer,
