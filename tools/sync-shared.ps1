@@ -5,9 +5,11 @@ param([string]$Source = 'C:\Users\Sword\Desktop\电表小程序2.0')
 $ErrorActionPreference = 'Stop'
 $dst = Split-Path $PSScriptRoot -Parent
 
-Copy-Item "$Source\common\*"       (Join-Path $dst 'common')       -Recurse -Force
 # App 专属 BLE 写入节流与 645/FF 回包处理不能被小程序同名文件覆盖。
 # 这些文件如需吸收小程序的新改动，须逐文件对比后手工合并。
+Get-ChildItem (Join-Path $Source 'common') -Force |
+    Where-Object { $_.Name -notin @('app-mixin.js', 'app-645-bundle.js') } |
+    Copy-Item -Destination (Join-Path $dst 'common') -Recurse -Force
 Get-ChildItem (Join-Path $Source 'api') -Force | Where-Object { $_.Name -ne 'bluetooth-manager.js' } |
     Copy-Item -Destination (Join-Path $dst 'api') -Recurse -Force
 Copy-Item "$Source\noise_common\*" (Join-Path $dst 'noise_common') -Recurse -Force
