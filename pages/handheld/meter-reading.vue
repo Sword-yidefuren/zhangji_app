@@ -546,16 +546,20 @@ export default {
       const bm = this.$bluetoothManager;
       if (!bm || !bm.getConnectionStatus().isConnected) {
         this.addMeterLog(' 发送中止：蓝牙未连接', true);
-        return;
+        return false;
       }
       const did = bm.getConnectionStatus().connectedDevice;
-      if (!did) { this.addMeterLog(' 发送中止：未取到 deviceId', true); return; }
+      if (!did) { this.addMeterLog(' 发送中止：未取到 deviceId', true); return false; }
       this._lastSentFrame = frame;  // 缓存最新发送帧，供 DAR=2 重试使用
       try {
         const hexStr = Array.from(frame).map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
         await bm.sendCommandToDevice(did, hexStr);
+        return true;
       } catch(e) {
+        const reason = (e && (e.errMsg || e.message)) || String(e);
+        this.addMeterLog(` 蓝牙写入失败: ${reason}`, true);
         console.error('发送失败:', e);
+        return false;
       }
     },
 
@@ -646,7 +650,10 @@ export default {
       this._currentMeterReq = { ...meta, key: type, addr, pendingCacheKey: cacheKey };
       this.addMeterLog(` 发送 ${meta.label} 读取命令 → ${addr}`);
       this._armReadGuard(type, addr);   // 兜底：无回包/解析失败时也能结束「正在抄读中」
-      await this._sendCmd(v2Frame);
+      if (!(await this._sendCmd(v2Frame))) {
+        this._pendingMeterQueue = [];
+        this._writeMeterResult(addr, type, '抄读失败 (蓝牙发送失败)', meta.label, '');
+      }
     },
 
     handleCurrentEnergyChain(addrHex, key, val, unit, protocol) {
