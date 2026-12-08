@@ -6,11 +6,16 @@ $ErrorActionPreference = 'Stop'
 $dst = Split-Path $PSScriptRoot -Parent
 
 Copy-Item "$Source\common\*"       (Join-Path $dst 'common')       -Recurse -Force
-Copy-Item "$Source\api\*"          (Join-Path $dst 'api')          -Recurse -Force
+# App 专属 BLE 写入节流与 645/FF 回包处理不能被小程序同名文件覆盖。
+# 这些文件如需吸收小程序的新改动，须逐文件对比后手工合并。
+Get-ChildItem (Join-Path $Source 'api') -Force | Where-Object { $_.Name -ne 'bluetooth-manager.js' } |
+    Copy-Item -Destination (Join-Path $dst 'api') -Recurse -Force
 Copy-Item "$Source\noise_common\*" (Join-Path $dst 'noise_common') -Recurse -Force
-Copy-Item "$Source\pages\handheld\*.vue" (Join-Path $dst 'pages\handheld') -Force
+Get-ChildItem (Join-Path $Source 'pages\handheld') -Filter '*.vue' -File |
+    Where-Object { $_.Name -ne 'meter-reading.vue' } |
+    Copy-Item -Destination (Join-Path $dst 'pages\handheld') -Force
 Copy-Item "$Source\components\nav-back" (Join-Path $dst 'components\nav-back') -Recurse -Force
-foreach ($f in @('ble-connect-panel.vue','ble-drawer.vue','ble-settings.vue','ble-status-chip.vue','bluetooth-window.vue','packet-log.vue')) {
+foreach ($f in @('ble-settings.vue','ble-status-chip.vue','bluetooth-window.vue','packet-log.vue')) {
     Copy-Item "$Source\components\$f" (Join-Path $dst 'components') -Force
 }
 Copy-Item "$Source\static\*" (Join-Path $dst 'static') -Recurse -Force

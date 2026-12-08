@@ -26,20 +26,18 @@ common/app-mixin.js                          ← App 专属：只做引擎分流
 
 代码是「一份源 + 一层薄补丁」：
 
-- 共享目录（common / api / pages/handheld / components / static / noise_common / uni_modules）
-  的**唯一真源是小程序仓库** `电表小程序2.0`。
-- 本仓库只维护 4 个 App 专属文件（App.vue / main.js / pages.json / manifest.json）
-  和 1 个 App 专属混入（common/app-mixin.js，替代 auth-check 的鉴权）。
+- 小程序仓库 `电表小程序2.0` 是大部分共享代码的来源，独立 App 的蓝牙兼容修复只在本仓库维护。
+- `api/bluetooth-manager.js`、`pages/handheld/meter-reading.vue`、`components/ble-connect-panel.vue`、`components/ble-drawer.vue` 在 App 端有独立改动；`common/app-645-bundle.js` 与 `common/app-mixin.js` 是 App 专属文件。
+- `tools/sync-shared.ps1` 会跳过上述有独立改动的同名文件；要吸收小程序端对它们的改动，须手工对比合并，避免抹掉 BLE 分包节流和 645/FF 回包处理。
 - 同步命令：
 
 ```powershell
 .\tools\sync-shared.ps1 -Source "C:\Users\Sword\Desktop\电表小程序2.0"
 ```
 
-同步后先 `git diff` 看差异，确认只动了共享代码再提交。
+同步前后都先看 `git status --short`，同步后用 `git diff` 检查改动再提交。跳过的 App 专属文件不会自动获得小程序的后续修改。
 
-> 为什么不用 subtree/submodule：共享目录在 App 侧只需要改一行 import，
-> 其余完全一致；用拷贝 + 脚本打补丁更直观，也避免新手碰 subtree 的坑。
+> 为什么不用 subtree/submodule：大部分功能仍按文件同步；蓝牙引擎、抄表页和连接组件含 App 专属修复，需要手工维护差异。
 
 ## 构建
 
