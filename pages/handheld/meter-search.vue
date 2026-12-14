@@ -12,6 +12,11 @@
     <scroll-view class="main-content" scroll-y="true">
       <view class="page-content">
 
+        <!-- ===== CCO 状态（搜表注册依赖掌机作为 CCO，非 CCO 设备掌机不会响应 0x6D） ===== -->
+        <view v-if="ccoStatus !== 'ready'" class="cco-banner" :class="ccoStatus === 'failed' ? 'cco-failed' : 'cco-wait'">
+          <text class="cco-banner-text">{{ ccoStatusText || '正在检测 CCO...' }}</text>
+        </view>
+
         <!-- ===== 统计条（始终显示，三个数量由 0x6D 05 上行同步带回） ===== -->
         <view class="stats-bar">
           <view class="stat-item">
@@ -168,6 +173,12 @@
         _querySeq: 0,          // 分页拉取游标（已累计条数）
         _step3Timeout: null,   // 读取超时兜底定时器
 
+        // CCO 检测：0x6D 搜表注册依赖掌机为 CCO 角色，非 CCO 设备掌机不响应
+        ccoStatus: 'idle',     // idle / detecting / querying / ready / failed
+        ccoStatusText: '',
+        _ccoPollTimer: null,
+        _ccoTimeout: null,
+
         statusBarHeight: 0,
       };
     },
@@ -204,6 +215,7 @@
         }
       };
       uni.$on('GLOBAL_BLE_DATA_RECEIVED', this._globalBleHandler);
+      this.startCcoDetection();
     },
 
     onUnload() {
@@ -222,6 +234,7 @@
       if (this._globalBleHandler) {
         uni.$off('GLOBAL_BLE_DATA_RECEIVED', this._globalBleHandler);
       }
+      this.stopCcoDetection();
     },
 
     methods: {
@@ -244,6 +257,10 @@
       async sendFrame(frameBytes) {
         const bm = this.$bluetoothManager;
         const did = this.getDeviceId();
+        if (this.ccoStatus !== 'ready') {
+          uni.showToast({ title: this.ccoStatusText || 'CCO 未就绪，搜表注册不可用', icon: 'none', duration: 2500 });
+          return false;
+        }
         if (!bm) {
           uni.showToast({ title: '蓝牙引擎未就绪，请退出重进本页', icon: 'none', duration: 2500 });
           return false;
@@ -351,22 +368,85 @@
         await this.sendFrame(buildQueryNew(startIndex));
       },
 
-      // ==================== 接收帧解析 ====================
-      _handleBleFrame(res) {
-        const hexStr = (res.hexString || '').replace(/\s/g, '').toUpperCase();
-        if (!hexStr.startsWith('AA')) return;
+    // ==================== 接收帧解析 ====================
+    _handleBleFrame(res) {
+      const hexStr = (res.hexString || '').replace(/\s/g, '').toUpperCase();
+      if (!hexStr.startsWith('AA')) return;
 
-        const bytes = [];
-        for (let i = 0; i < hexStr.length; i += 2) bytes.push(parseInt(hexStr.substr(i, 2), 16));
-        if (bytes.length < 6) return;
+      const bytes = [];
+      for (let i = 0; i < hexStr.length; i += 2) bytes.push(parseInt(hexStr.substr(i, 2), 16));
+      if (bytes.length < 6) return;
 
-        const funcCode = bytes[2];
-        const dataLen = (bytes[3] << 8) | bytes[4];
-        const data = bytes.slice(5, 5 + dataLen);
+      const funcCode = bytes[2];
+      const dataLen = (bytes[3] << 8) | bytes[4];
+      const data = bytes.slice(5, 5 + dataLen);
 
-        if (funcCode !== 0x6D) return;
-        this._handle0x6D(data);
-      },
+      if (funcCode === 0x63) { this.handle63Response(data); return; }
+      if (funcCode === 0x64) { this.handle64Response(data); return; }
+      if (funcCode !== 0x6D) return;
+      this._handle0x6D(data);
+    },
+
+    // ==================== CCO 检测（与移动集中器页同一套 0x63/0x64） ====================
+    startCcoDetection() {
+      this.stopCcoDetection();
+      const bm = this.$bluetoothManager;
+      if (!bm || !bm.getConnectionStatus().isConnected) {
+        this.ccoStatus = 'failed';
+        this.ccoStatusText = '请先连接掌机';
+        return;
+      }
+      this.ccoStatus = 'detecting';
+      this.ccoStatusText = '正在检测 CCO...';
+      this._sendRaw([0x55, 0x00, 0x63, 0x00, 0x01, 0x00]);
+      // 兜底：掌机不回 0x63/0x64 时 8 秒后给出结论，避免一直卡在检测中
+      this._ccoTimeout = setTimeout(() => {
+        if (this.ccoStatus === 'detecting' || this.ccoStatus === 'querying') {
+          this.stopCcoDetection();
+          this.ccoStatus = 'failed';
+          this.ccoStatusText = 'CCO 检测无响应，请确认掌机已连接后重进本页';
+        }
+      }, 8000);
+    },
+
+    stopCcoDetection() {
+      if (this._ccoPollTimer) { clearInterval(this._ccoPollTimer); this._ccoPollTimer = null; }
+      if (this._ccoTimeout) { clearTimeout(this._ccoTimeout); this._ccoTimeout = null; }
+    },
+
+    // 发送不含 CS 的帧（CCO 检测帧都是 6 字节，由这里补 CS）
+    _sendRaw(bytes) {
+      const bm = this.$bluetoothManager;
+      const did = this.getDeviceId();
+      if (!bm || !did) return;
+      try {
+        const cs = bm.calculateChecksum(bytes);
+        const hex = [...bytes, cs].map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
+        bm.sendCommandToDevice(did, hex);
+      } catch (e) {}
+    },
+
+    handle63Response(data) {
+      if (!data || data.length < 1) return;
+      if (data[0] !== 0x00) return;
+      this.ccoStatus = 'querying';
+      this.ccoStatusText = '正在查询 CCO 结果...';
+      if (this._ccoPollTimer) return;
+      this._ccoPollTimer = setInterval(() => this._sendRaw([0x55, 0x00, 0x64, 0x00, 0x01, 0x00]), 1000);
+    },
+
+    handle64Response(data) {
+      if (!data || data.length < 3) return;
+      if (data[0] !== 0x01) return;   // 数据无效，继续轮询
+      this.stopCcoDetection();
+      if (data[1] !== 0x01) {
+        this.ccoStatus = 'failed';
+        this.ccoStatusText = '非 CCO 设备，搜表注册不可用（抄表、0x22 载波搜表不受影响）';
+        return;
+      }
+      this.ccoStatus = 'ready';
+      this.ccoStatusText = 'CCO 已就绪';
+    },
 
       _handle0x6D(data) {
         const r = parse0x6D(data);
@@ -566,6 +646,23 @@
   }
 
   /* ===== 三合一统计条 ===== */
+  .cco-banner {
+    padding: 18rpx 20rpx;
+    border-radius: 12rpx;
+    margin-bottom: 20rpx;
+  }
+  .cco-banner-text {
+    font-size: 24rpx;
+    line-height: 1.5;
+  }
+  .cco-banner.cco-wait {
+    background: #FEF3C7;
+    color: #92400E;
+  }
+  .cco-banner.cco-failed {
+    background: #FEE2E2;
+    color: #991B1B;
+  }
   .stats-bar {
     display: flex;
     align-items: center;
