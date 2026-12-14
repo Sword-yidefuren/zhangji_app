@@ -170,6 +170,7 @@
         _fetchAll: false,        // 批量拉取中
         _fetchPage: 0,           // 批量拉取当前页
         pollTimer: null,
+        _a8Timeout: null,        // 启动读取的兜底超时（现场实测回包可延迟到 14 秒）
         _a8ListenStarted: false,   // 区分 0x01 是"配置成功"还是"任务完成"
         serialPort: 4,             // 485=4, 232=1
         ccoMac: null,              // 查询到的 CCO MAC 地址
@@ -225,6 +226,7 @@
     },
     onUnload() {
       this.stopPoll();
+      if (this._a8Timeout) { clearTimeout(this._a8Timeout); this._a8Timeout = null; }
       if (this._globalBleHandler) { uni.$off('GLOBAL_BLE_DATA_RECEIVED', this._globalBleHandler); }
     },
     methods: {
@@ -251,6 +253,14 @@
         this.allNodeData = [];
         this.nodeList = [];
         this.ccoMac = null;
+        if (this._a8Timeout) clearTimeout(this._a8Timeout);
+        this._a8Timeout = setTimeout(() => {
+          if (this.status === 'listening' || this.status === 'polling') {
+            this.stopPoll();
+            this.status = 'idle';
+            uni.showToast({ title: '掌机未响应，请确认串口已接从节点模块', icon: 'none', duration: 3000 });
+          }
+        }, 30000);
         // 第一步：查询 CCO MAC 地址 (02 + port)
         const qCmd = [0x55,0x00,0xA8,0x00,0x02,0x02,this.serialPort];
         const qCs = this.$bluetoothManager.calculateChecksum(qCmd);
@@ -271,6 +281,7 @@
 
       handleA8Response(data) {
         if (!data || data.length < 1) return;
+        if (this._a8Timeout) { clearTimeout(this._a8Timeout); this._a8Timeout = null; }
         const s = data[0];
 
         if (s === 0x01 && this._a8QueryCco) {
@@ -315,6 +326,17 @@
           this._a8ListenStarted = false;
           this.status = 'idle';
           uni.showToast({ title: `启动失败(0x${s.toString(16)})`, icon: 'none' });
+        } else {
+          // 未知/失败状态码：现场实测串口没接从节点时回 0xF5，页面此前没有对应分支会一直卡在「侦听中」
+          this.stopPoll();
+          this._a8ListenStarted = false;
+          this._a8QueryCco = false;
+          this.status = 'idle';
+          uni.showToast({
+            title: `掌机返回 0x${s.toString(16).toUpperCase()}，串口未接从节点或读取失败`,
+            icon: 'none',
+            duration: 3000,
+          });
         }
       },
 
