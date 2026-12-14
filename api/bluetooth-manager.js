@@ -18,6 +18,11 @@ function _rtFrame(hex) {
   return s.length > 160 ? s.slice(0, 160) + `…(${s.length / 2}B)` : s;
 }
 
+// 掌机实际回包来自此服务。只有收发特征均匹配时才优先选用它。
+const HANDHELD_SERVICE = '55E405D2-AF9F-A98F-E54A-7DFE43535355';
+const HANDHELD_RX = 'B39B7234-BEEC-D4A8-F443-418843535349';
+const HANDHELD_TX = '16962447-C623-61BA-D94B-4D1E43535349';
+
 class BluetoothManager {
   constructor(name = 'default') {
     this.instanceName = name; // 实例名称，用于双引擎隔离日志
@@ -31,6 +36,7 @@ class BluetoothManager {
     this.onDataReceivedCallback = null; // 数据接收回调函数
     this.onConnectionStateChangeCallback = null; // 连接状态变化回调函数
     this.eventListeners = new Map(); // 事件监听器列表，用于支持多页面数据处理
+    this.subscriptions = new Map();
     this.deviceCache = {}; // 设备服务和特征值缓存
 
     // ===== 网络状态（NTB同步状态）=====
@@ -76,6 +82,7 @@ class BluetoothManager {
         this.isConnected = false;
         this.services = [];
         this.characteristics.clear();
+        this.clearAllDeviceCache();
         // 清空接收缓冲区
         this.clearRecvBuffer();
       } else {
@@ -425,20 +432,33 @@ class BluetoothManager {
       console.log('处理特征值:', characteristic);
       if (characteristic.properties.notify || characteristic.properties.indicate) {
         console.log('启用通知: 服务=' + serviceId + ', 特征值=' + characteristic.uuid);
-        uni.notifyBLECharacteristicValueChange({
-          deviceId: deviceId,
-          serviceId: serviceId,
-          characteristicId: characteristic.uuid,
-          state: true,
-          success: () => {
-            console.log(`启用通知成功: 服务=${serviceId}, 特征值=${characteristic.uuid}`);
-          },
-          fail: (err) => {
-            console.error(`启用通知失败: 服务=${serviceId}, 特征值=${characteristic.uuid}`, err);
-          }
-        });
+        this.ensureNotification(deviceId, serviceId, characteristic.uuid)
+          .catch(err => console.error('启用通知失败', serviceId, characteristic.uuid, err));
       }
     });
+  }
+
+  // 同一连接上的订阅只做一次。Android 的成功回调可能早于描述符写入完成。
+  ensureNotification(deviceId, serviceId, characteristicId) {
+    const key = [deviceId, serviceId, characteristicId].join('/').toUpperCase();
+    const subscriptions = this.subscriptions;
+    if (!subscriptions.has(key)) {
+      const ready = new Promise((resolve, reject) => {
+        uni.notifyBLECharacteristicValueChange({
+          deviceId, serviceId, characteristicId, state: true,
+          success: () => {
+            console.log('[BLE 订阅成功]', serviceId, characteristicId);
+            setTimeout(resolve, 500);
+          },
+          fail: reject
+        });
+      }).catch(err => {
+        subscriptions.delete(key);
+        throw err;
+      });
+      subscriptions.set(key, ready);
+    }
+    return subscriptions.get(key);
   }
 
   // 断开连接
@@ -487,6 +507,7 @@ class BluetoothManager {
    * 清除所有设备缓存
    */
   clearAllDeviceCache() {
+    this.subscriptions = new Map();
     this.deviceCache = {};
   }
   
@@ -698,54 +719,29 @@ class BluetoothManager {
         });
       }
       // 检查是否有缓存的服务和特征值信息
-      // 如果缓存可用，则直接复用 service/characteristic 并写入，不再重复查询服务。
-      if (this.deviceCache && this.deviceCache[deviceId]) {
-        const cachedInfo = this.deviceCache[deviceId];
-        if (cachedInfo.targetServiceId && cachedInfo.targetCharacteristicId) {
-          console.log('[使用缓存] 服务和特征值信息：', cachedInfo);
-
-          //  先定义执行函数，再调用
-          const proceedWithCachedSend = () => {
-            const buffer = this.hexStringToArrayBuffer(command);
-            console.log('[执行写入（缓存）] 向写特征发送数据...');
-            this.writeBLECharacteristicValueWithSplit(deviceId, cachedInfo.targetServiceId, cachedInfo.targetCharacteristicId, buffer, () => {
-              if (!silent) uni.hideLoading();
-              console.log(' 指令发送成功（从缓存），等待设备回包...');
-              resolve();
-            }, (err) => {
-              if (!silent) uni.hideLoading();
-              console.error(' 写入特征值失败（从缓存）:', err);
-              reject(err);
-            }, forceSplit);
-          };
-
-          //  【关键修复】通知特征与写特征不同时，必须先启用通知再发送
-          if (cachedInfo.notifyServiceId && cachedInfo.notifyCharacteristicId && 
-              cachedInfo.notifyCharacteristicId !== cachedInfo.targetCharacteristicId) {
-            console.log('[启用通知] 从缓存启用通知特征...');
-            uni.notifyBLECharacteristicValueChange({
-              deviceId: deviceId,
-              serviceId: cachedInfo.notifyServiceId,
-              characteristicId: cachedInfo.notifyCharacteristicId,
-              state: true,
-              success: () => {
-                console.log(' 通知特征启用成功（从缓存）');
-                proceedWithCachedSend();
-              },
-              fail: (err) => {
-                if (!silent) uni.hideLoading();
-                console.error(' 通知特征启用失败（从缓存）:', err);
-                reject(new Error(`通知启用失败: ${err.errMsg || err.message}`));
-              }
-            });
-            return;
-          } else {
-            // 双向特征或未配置通知特征，直接发送
-            proceedWithCachedSend();
-            return;
+      const cache = this.deviceCache;
+      const send = async channel => {
+        try {
+          const { targetServiceId, targetCharacteristicId, notifyServiceId, notifyCharacteristicId } = channel;
+          if (notifyServiceId && notifyCharacteristicId) {
+            await this.ensureNotification(deviceId, notifyServiceId, notifyCharacteristicId);
           }
+          if (this.connectedDevice !== deviceId || cache !== this.deviceCache) throw new Error('蓝牙连接已变更');
+          const buffer = this.hexStringToArrayBuffer(command);
+          console.log('[BLE 写入]', targetServiceId, targetCharacteristicId, buffer.byteLength);
+          await new Promise((ok, fail) => this.writeBLECharacteristicValueWithSplit(
+            deviceId, targetServiceId, targetCharacteristicId, buffer, ok, fail, forceSplit
+          ));
+          console.log('[BLE 写入成功]', buffer.byteLength);
+          resolve();
+        } catch (err) {
+          console.error('[BLE 写入失败]', err);
+          reject(err);
+        } finally {
+          if (!silent) uni.hideLoading();
         }
-      }
+      };
+      if (cache[deviceId]) return void send(cache[deviceId]);
 
       // 获取蓝牙设备的服务
       uni.getBLEDeviceServices({
@@ -755,10 +751,18 @@ class BluetoothManager {
 
           //  异步并发查询所有服务的特征值，收集完后再决策
           let completedCount = 0;
-          let targetServiceId = '';
-          let targetCharacteristicId = '';
-          let notifyServiceId = '';
-          let notifyCharacteristicId = '';
+          const channels = [];
+          const proceedWithSend = () => {
+            const channel = channels.sort((a, b) => b.priority - a.priority)[0];
+            if (!channel || cache !== this.deviceCache) {
+              if (!silent) uni.hideLoading();
+              reject(new Error(channel ? '蓝牙连接已变更' : '未找到可写入特征值'));
+              return;
+            }
+            console.log('[BLE 收发通道]', JSON.stringify(channel));
+            cache[deviceId] = channel;
+            send(channel);
+          };
 
           if (servicesRes.services.length === 0) {
             if (!silent) uni.hideLoading();
@@ -774,42 +778,21 @@ class BluetoothManager {
               success: (charRes) => {
                 console.log(`[特征查询] 服务 ${service.uuid} 有 ${charRes.characteristics.length} 个特征值`);
 
-                // 查找可写入和可通知的特征值
-                for (let characteristic of charRes.characteristics) {
-                  const props = characteristic.properties;
-                  // ★ 可写判定：微信标准字段是 writeNoResponse（无回复写）/ writeDefault（有回复写），
-                  //   旧版基础库只有 write。中继器 MX-01P 的 RX 通道是「仅 write-no-response」，
-                  //   若只查 write 会漏判（微信对 write-no-response 特征 write 可能为 false）。
-                  //   这里三种字段都兼容；writeWithoutResponse 是历史错误字段名，一并兜底。
-                  const canWrite = !!(props.write || props.writeNoResponse || props.writeDefault || props.writeWithoutResponse);
-                  console.log(`  特征值 ${characteristic.uuid}:`, {
-                    write: props.write,
-                    writeNoResponse: props.writeNoResponse,
-                    writeDefault: props.writeDefault,
-                    notify: props.notify,
-                    indicate: props.indicate
+                // 只在同一服务内配对，避免将系统 Service Changed (2A05) 当作业务通知。
+                const chars = charRes.characteristics || [];
+                const receivers = chars.filter(c => c.properties.notify || c.properties.indicate);
+                for (const tx of chars) {
+                  const p = tx.properties;
+                  if (!(p.write || p.writeNoResponse || p.writeDefault || p.writeWithoutResponse)) continue;
+                  const handheld = service.uuid.toUpperCase() === HANDHELD_SERVICE && tx.uuid.toUpperCase() === HANDHELD_TX
+                    && receivers.find(c => c.uuid.toUpperCase() === HANDHELD_RX);
+                  const duplex = p.notify || p.indicate;
+                  const rx = handheld || (duplex ? tx : receivers[0]);
+                  channels.push({
+                    targetServiceId: service.uuid, targetCharacteristicId: tx.uuid,
+                    notifyServiceId: rx && service.uuid, notifyCharacteristicId: rx && rx.uuid,
+                    priority: handheld ? 3 : duplex ? 2 : rx ? 1 : 0
                   });
-
-                  //  优先找【同一条线】既可写又可通知的特征（最佳情况）
-                  if (canWrite && (props.notify || props.indicate)) {
-                    console.log(` 找到【双向特征】: 服务=${service.uuid}, 特征=${characteristic.uuid}`);
-                    targetServiceId = service.uuid;
-                    targetCharacteristicId = characteristic.uuid;
-                    notifyServiceId = service.uuid;
-                    notifyCharacteristicId = characteristic.uuid;
-                  }
-                  // 如果还没找到写特征，记录可写的
-                  else if (canWrite && !targetCharacteristicId) {
-                    console.log(` 找到【写特征】: 服务=${service.uuid}, 特征=${characteristic.uuid}`);
-                    targetServiceId = service.uuid;
-                    targetCharacteristicId = characteristic.uuid;
-                  }
-                  // 如果还没找到通知特征，记录可通知的
-                  else if ((props.notify || props.indicate) && !notifyCharacteristicId) {
-                    console.log(` 找到【通知特征】: 服务=${service.uuid}, 特征=${characteristic.uuid}`);
-                    notifyServiceId = service.uuid;
-                    notifyCharacteristicId = characteristic.uuid;
-                  }
                 }
 
                 completedCount++;
@@ -828,86 +811,6 @@ class BluetoothManager {
             });
           }
 
-          //  特征查询完成后的发送流程
-          const proceedWithSend = () => {
-            console.log('[特征发现完成]', {
-              targetServiceId,
-              targetCharacteristicId,
-              notifyServiceId,
-              notifyCharacteristicId,
-              是否为双向特征: targetCharacteristicId === notifyCharacteristicId
-            });
-
-            // 校验必须有写特征
-            if (!targetServiceId || !targetCharacteristicId) {
-              if (!silent) uni.hideLoading();
-              console.error(' 未找到可写入的特征值');
-              reject(new Error('未找到可写入特征值'));
-              return;
-            }
-
-            //  【关键修复】如果没找到独立的通知特征，且写特征不支持通知，则拒绝发送
-            if (!notifyServiceId || !notifyCharacteristicId) {
-              // 如果写特征和通知特征是同一条线（双向），则通知特征已经找到
-              if (targetCharacteristicId === notifyCharacteristicId) {
-                console.log(' 使用【双向特征】进行收发');
-              } else {
-                console.warn('⚠️ 警告：未找到独立的通知特征，可能收不到设备回包！');
-                // 仍然尝试继续，但标记为"单向发送"
-              }
-            }
-
-            //  先定义执行函数，再调用
-            const performWrite = () => {
-              const buffer = this.hexStringToArrayBuffer(command);
-              console.log('[执行写入] 向写特征发送数据...');
-              this.writeBLECharacteristicValueWithSplit(deviceId, targetServiceId, targetCharacteristicId, buffer, () => {
-                if (!silent) uni.hideLoading();
-                console.log(' 指令发送成功，等待设备回包...');
-                resolve();
-              }, (err) => {
-                if (!silent) uni.hideLoading();
-                console.error(' 写入特征值失败:', err);
-                reject(err);
-              }, forceSplit);
-            };
-
-            // 缓存发现的特征
-            this.deviceCache[deviceId] = {
-              targetServiceId,
-              targetCharacteristicId,
-              notifyServiceId: notifyServiceId || targetServiceId,
-              notifyCharacteristicId: notifyCharacteristicId || targetCharacteristicId
-            };
-            console.log('[特征已缓存]');
-
-            //  【关键修复】启用通知并严格检查成功/失败
-            if (notifyServiceId && notifyCharacteristicId && notifyCharacteristicId !== targetCharacteristicId) {
-              // 只有当通知特征与写特征不同时，才需要单独启用通知
-              console.log('[启用通知] 尝试在通知特征上启用通知...');
-              uni.notifyBLECharacteristicValueChange({
-                deviceId: deviceId,
-                serviceId: notifyServiceId,
-                characteristicId: notifyCharacteristicId,
-                state: true,
-                success: () => {
-                  console.log(' 通知特征启用成功');
-                  performWrite();
-                },
-                fail: (err) => {
-                  if (!silent) uni.hideLoading();
-                  console.error(' 通知特征启用失败:', err);
-                  reject(new Error(`通知启用失败: ${err.errMsg || err.message}`));
-                }
-              });
-            } else if (targetCharacteristicId === notifyCharacteristicId) {
-              // 双向特征，无需单独启用通知（write 特征通常已支持自动回包）
-              console.log('[通知特征] 与写特征相同，无需单独启用');
-              performWrite();
-            } else {
-              performWrite();
-            }
-          };
         },
         fail: (err) => {
           if (!silent) uni.hideLoading();

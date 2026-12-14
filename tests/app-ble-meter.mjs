@@ -62,3 +62,42 @@ page.methods.parseMeterResponseSmart.call(context, '', [...envelope.slice(0, 6),
 assert.equal(consumed[1].meta.key, 'voltage', '普通 02 类型的 645 回包仍能按原分支解析');
 
 console.log('真机 FF 回包双帧、普通 645 页面分支、损坏帧过滤及 BLE 写入间隔验证通过');
+
+// 12-14 现场：系统 2A05 先出现，另一个可写服务也可能先于掌机返回。
+const service = '55E405D2-AF9F-A98F-E54A-7DFE43535355';
+const rx = 'B39B7234-BEEC-D4A8-F443-418843535349';
+const tx = '16962447-C623-61BA-D94B-4D1E43535349';
+const gatt = {
+  '1801': [{ uuid: '2A05', properties: { indicate: true } }],
+  '1800': [],
+  other: [{ uuid: 'otherTx', properties: { write: true } }, { uuid: 'otherRx', properties: { notify: true } }],
+  [service]: [{ uuid: rx, properties: { notify: true } }, { uuid: tx, properties: { write: true } }]
+};
+const subscriptions = [], sent = [];
+Object.assign(manager, { connectedDevice: 'device', addPacketLog() {} });
+manager.clearAllDeviceCache();
+Object.assign(uni, {
+  getBLEDeviceServices({ success }) { success({ services: Object.keys(gatt).map(uuid => ({ uuid })) }); },
+  getBLEDeviceCharacteristics({ serviceId, success }) { success({ characteristics: gatt[serviceId] }); },
+  notifyBLECharacteristicValueChange({ serviceId, characteristicId, success }) {
+    subscriptions.push([serviceId, characteristicId, Date.now()]); success();
+  },
+  writeBLECharacteristicValue({ serviceId, characteristicId, value, success }) {
+    assert.equal(serviceId, service); assert.equal(characteristicId, tx);
+    sent.push([value.byteLength, Date.now()]); success();
+  }
+});
+manager.enableNotifications('device', service, gatt[service]);
+const short = '55 00 20 00 01 00 89';
+await manager.sendCommandToDevice('device', short);
+await manager.sendCommandToDevice('device', '55 00 52 00 17 00 15 81 91 40 64 02 68 64 40 91 81 15 00 68 11 04 33 32 34 35 7E 16 62');
+assert.deepEqual(subscriptions.map(s => s.slice(0, 2)), [[service, rx]]);
+assert.deepEqual(sent.map(s => s[0]), [7, 20, 9]);
+assert.ok(sent[0][1] - subscriptions[0][2] >= 480);
+manager.clearAllDeviceCache();
+const pending = manager.sendCommandToDevice('device', short);
+manager.clearAllDeviceCache();
+await assert.rejects(pending, /连接已变更/);
+assert.equal(subscriptions.length, 2);
+assert.equal(sent.length, 3);
+console.log('同服务收发、订阅复用、首写等待及断线取消验证通过');
