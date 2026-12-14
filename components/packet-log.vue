@@ -22,7 +22,6 @@
         <text class="toolbar-btn" @click="copyPacketLog">复制文本</text>
         <text class="toolbar-btn" @click="exportPacketLogJSON">导出JSON</text>
         <text class="toolbar-btn" @click="exportPacketLogFile">转发文件</text>
-        <text class="toolbar-btn" @click="uploadToCloud">上传云端</text>
         <text class="toolbar-btn" @click="clearPacketLog">清空</text>
       </view>
 
@@ -56,14 +55,12 @@
   // ⚠️ 复制 / 导出 / 转发一律走 common/log-export.js，本组件【不要】自己实现这几段逻辑：
   //    - 复制文本：超长按「整条」边界截断 → 提示「已复制前 N 条」；复制失败自动腰斩重试
   //    - 导出JSON：JSON 截断会变成非法结构，所以复制失败时直接改走「生成文件」
-  //    - 转发文件：写 txt + wx.shareFileMessage 原生转发面板，失败回落剪贴板
   //    文本格式统一由 bm.buildPacketLogExport() 提供（其内部也收口到 formatLogEntries）。
   import {
     copyEntriesSmart,
     copyTextSmart,
     exportTextToFile
   } from '@/common/log-export.js';
-  import { uploadEvent } from '@/common/event-report.js';
 
   export default {
     name: 'PacketLog',
@@ -196,46 +193,6 @@
           clipboardSuccessText: '已复制到剪贴板',
           failText: '导出失败',
           emptyText: '暂无抓包数据'
-        });
-      },
-
-      // 上传抓包日志到云端（event_service 云函数），供管理员在「云端数据」页查看下载
-      uploadToCloud() {
-        const bm = this.manager;
-        if (!bm) return;
-        if (this.packetLogCount === 0) {
-          uni.showToast({ title: '暂无抓包数据', icon: 'none' });
-          return;
-        }
-        let built = (typeof bm.buildPacketLogExport === 'function')
-          ? bm.buildPacketLogExport()
-          : { text: (typeof bm.exportPacketLog === 'function' ? bm.exportPacketLog() : ''), truncated: false };
-        let text = (built && built.text) || '';
-        let truncated = !!(built && built.truncated);
-        // 体积保护：单次云函数调用上限约 1MB，超长按「整条」边界截断
-        if (text.length > 300000 && typeof bm.buildPacketLogExport === 'function') {
-          const capped = bm.buildPacketLogExport({ maxChars: 300000 });
-          text = capped.text;
-          truncated = true;
-        }
-
-        uni.showLoading({ title: '上传中...', mask: true });
-        uploadEvent('packet_log', '抓包日志', text, {
-          deviceName: bm.connectedDeviceName || '',
-          deviceId: bm.connectedDevice || '',
-          logCount: this.packetLogCount,
-          truncated
-        }).then((res) => {
-          uni.hideLoading();
-          if (res && res.code === 0) {
-            uni.showToast({ title: '已上传云端', icon: 'success' });
-          } else {
-            uni.showToast({ title: (res && res.message) || '上传失败', icon: 'none' });
-          }
-        }).catch((e) => {
-          uni.hideLoading();
-          console.error('[packet-log] 上传云端失败:', e);
-          uni.showToast({ title: '上传失败，请检查网络', icon: 'none' });
         });
       },
 

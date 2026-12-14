@@ -42,17 +42,8 @@ let _errCount = 0;
 /** 记录级别：full=开发/体验版全量；lite=正式版只记异常与业务（不记每帧蓝牙，省电省存储） */
 let _level = 'full';
 
-/**
- * 当前小程序运行版本：'develop'（开发版）/ 'trial'（体验版）/ 'release'（正式版）
- * 取不到时返回 ''，按「内部」处理（开发者工具/异常环境）。
- */
 export function getEnvVersion() {
-  try {
-    const info = uni.getAccountInfoSync && uni.getAccountInfoSync();
-    const v = info && info.miniProgram && info.miniProgram.envVersion;
-    if (v) return v;
-  } catch (e) {}
-  return '';
+  return process.env.NODE_ENV === 'development' ? 'develop' : 'release';
 }
 
 /** 是否内部版本（开发版/体验版）—— 运行日志入口只对内部版本默认可见 */
@@ -186,13 +177,8 @@ export function clearRuntimeLog() {
 
 function _appVersionText() {
   try {
-    const info = uni.getAccountInfoSync && uni.getAccountInfoSync();
-    const mp = info && info.miniProgram;
-    if (mp) {
-      // 开发版拿不到 version（微信返回空），别显示 "---" 让人误以为取版本失败
-      const ver = mp.version || (mp.envVersion === 'develop' ? '开发版' : '未发布');
-      return `${ver} (${mp.envVersion || '---'})`;
-    }
+    const info = uni.getSystemInfoSync();
+    return `${info.appVersion || '未知版本'} (${getEnvVersion()})`;
   } catch (e) {}
   return '---';
 }
@@ -200,7 +186,7 @@ function _appVersionText() {
 function _sysText() {
   try {
     const s = uni.getSystemInfoSync();
-    return `${s.brand || ''} ${s.model || ''} / ${s.system || ''} / 微信 ${s.version || ''} / 基础库 ${s.SDKVersion || ''}`;
+    return `${s.brand || ''} ${s.model || ''} / ${s.system || ''}`;
   } catch (e) {}
   return '---';
 }

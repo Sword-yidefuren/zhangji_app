@@ -188,58 +188,18 @@
       },
 
       _loadModel() {
-        var cached = uni.getStorageSync('noise_model_json');
-        if (cached) {
-          this._model = NoiseModel.load(cached);
-          this.modelSourceLabel = this._sourceLabel('cloud');
-        } else {
-          try {
-            this._model = NoiseModel.load(modelJson);
-            this.modelSourceLabel = this._sourceLabel('local');
-          } catch (e) {
-            this._model = NoiseModel.load({ bins: [], p10: 180, p90: 202 });
-            this.modelSourceLabel = this._sourceLabel('default');
-          }
+        try {
+          this._model = NoiseModel.load(modelJson);
+          this.modelSourceLabel = '本地模型';
+        } catch (e) {
+          this._model = NoiseModel.load({ bins: [], p10: 180, p90: 202 });
+          this.modelSourceLabel = '备用模型';
         }
 
         if (this._model && this._model.isReady) {
           this.modelReady = true;
           this.modelSummary = this._model.getSummary();
         }
-        this._checkCloudModel();
-      },
-
-      _checkCloudModel() {
-        var that = this;
-        var fileID = uni.getStorageSync('noise_model_file_id');
-        if (!fileID) return;
-        if (typeof wx === 'undefined' || !wx.cloud || !wx.cloud.downloadFile) return;
-
-        wx.cloud.downloadFile({
-          fileID: fileID,
-          success: function(res) {
-            try {
-              var fs = wx.getFileSystemManager();
-              var jsonStr = fs.readFileSync(res.tempFilePath, 'utf8');
-              var jsonData = JSON.parse(jsonStr);
-              var cloudV = jsonData.v || jsonData.version || '';
-              var localV = (that._model && that._model.meta) ? that._model.meta.version : '';
-              if (cloudV && cloudV === localV) return;
-
-              that._model = NoiseModel.load(jsonData);
-              uni.setStorageSync('noise_model_json', jsonData);
-              that.modelReady = true;
-              that.modelSummary = that._model.getSummary();
-              that.modelSourceLabel = that._sourceLabel('cloud');
-            } catch (e) {}
-          }
-        });
-      },
-
-      _sourceLabel(src) {
-        if (src === 'cloud') return '云端模型';
-        if (src === 'default') return '内置模型';
-        return '本地模型';
       },
 
       toggleMonitor() {

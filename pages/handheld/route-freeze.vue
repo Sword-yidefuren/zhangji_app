@@ -12,13 +12,9 @@
 
         <!-- ===== 区域一：数据读取 + 通信分析（按钮顶端 / 表格中 / 条数底端） ===== -->
         <view class="card">
-          <!-- 顶端：4 按钮 -->
           <view class="btn-row">
             <button class="btn btn-start" :disabled="reading || opBusy" @click="readAll">
               {{ reading ? '读取中...' : '全部读取' }}
-            </button>
-            <button class="btn btn-upload" :disabled="entries.length === 0 || uploading" @click="uploadToCloud">
-              {{ uploading ? '上传中...' : '上传云端' }}
             </button>
             <button class="btn btn-clear-stats" :disabled="entries.length === 0 || reading" @click="clearLocalStats">清空</button>
             <button class="btn btn-export" :disabled="entries.length === 0" @click="exportEntries">导出</button>
@@ -202,7 +198,7 @@
           </view>
           <view v-if="curveLoading" class="curve-pop-loading">正在查询曲线数据…</view>
           <view v-else-if="meterCurve.length > 0" class="curve-pop-body">
-            <canvas type="2d" id="curvePopCanvas" class="curve-pop-canvas" :style="popCanvasStyle"></canvas>
+            <canvas canvas-id="curvePopCanvas" id="curvePopCanvas" class="curve-pop-canvas" :style="popCanvasStyle"></canvas>
           </view>
           <view v-else class="curve-pop-loading">{{ curvePopup.hint || '该表暂无冻结数据' }}</view>
           <view v-if="!curveLoading && meterCurve.length > 0" class="curve-pop-foot">
@@ -298,8 +294,6 @@
         readProgress: { seg: 0, totalSegs: 0, entries: 0, msg: '' },
         savedAt: '',
 
-        // 云端
-        uploading: false,
 
         // 单表曲线（点表号弹窗）
         curvePopup: null,     // { mac, hint } 曲线弹窗
@@ -751,7 +745,7 @@
         }
         uni.showModal({
           title: '清空确认',
-          content: `将清空本地 ${this.entries.length} 条统计信息（含本地缓存），云端已上传的数据不受影响。确定清空？`,
+          content: `将清空本地 ${this.entries.length} 条统计信息及缓存，确定清空？`,
           confirmText: '清空',
           confirmColor: '#e74c3c',
           success: (r) => {
@@ -984,45 +978,6 @@
         uni.showToast({ title: `读取完成 ${total} 条`, icon: 'none' });
       },
 
-      // ===== 上传云端 =====
-      async uploadToCloud() {
-        if (this.entries.length === 0) { uni.showToast({ title: '无数据可上传', icon: 'none' }); return; }
-        const user = uni.getStorageSync('userInfo');
-        const token = uni.getStorageSync('token');
-        if (!user || !token) { uni.showToast({ title: '请先登录', icon: 'none' }); return; }
-
-        this.uploading = true;
-        const BATCH = 200;
-        let uploaded = 0;
-        try {
-          for (let i = 0; i < this.entries.length; i += BATCH) {
-            const batch = this.entries.slice(i, i + BATCH);
-            const res = await wx.cloud.callFunction({
-              name: 'freeze_data_service',
-              data: {
-                action: 'upload',
-                username: user.username,
-                token,
-                nid: (this.runningInfo && this.runningInfo.nid) || '',
-                entries: batch,
-              }
-            });
-            const r = res.result || {};
-            if (!r.ok) {
-              this.uploading = false;
-              uni.showToast({ title: '上传失败: ' + (r.err || '未知错误'), icon: 'none' });
-              return;
-            }
-            uploaded += (r.count || 0);
-          }
-          this.uploading = false;
-          uni.showToast({ title: '已上传 ' + uploaded + ' 条', icon: 'none' });
-        } catch (e) {
-          this.uploading = false;
-          uni.showToast({ title: '上传异常', icon: 'none' });
-        }
-      },
-
       // ===== 导出 CSV =====
       exportEntries() {
         if (this.entries.length === 0) { uni.showToast({ title: '无数据可导出', icon: 'none' }); return; }
@@ -1089,8 +1044,8 @@
           this.$nextTick(() => this.drawCurve());
           return;
         }
-        // 本地无 → 自动云端查询
-        this._queryCurveCloud(target);
+        this.curveLoading = false;
+        this.curvePopup.hint = '本地暂无该表数据，请连接掌机后点「全部读取」';
       },
 
       closeCurvePopup() {
@@ -1100,51 +1055,12 @@
         this.curveDetail = null;
       },
 
-      async _queryCurveCloud(meterNo) {
-        const user = uni.getStorageSync('userInfo');
-        const token = uni.getStorageSync('token');
-        if (!user || !token) {
-          this.curveLoading = false;
-          this.curvePopup.hint = '未登录，无法云端查询';
-          return;
-        }
-        try {
-          const res = await wx.cloud.callFunction({
-            name: 'freeze_data_service',
-            data: { action: 'query_meter', username: user.username, token, meterNo }
-          });
-          const r = res.result || {};
-          this.curveLoading = false;
-          if (!r.ok) {
-            this.curvePopup.hint = r.err || '云端查询失败';
-            return;
-          }
-          const list = (r.list || []).sort((a, b) => (a.freezeTimestamp < b.freezeTimestamp ? -1 : 1));
-          if (list.length === 0) {
-            this.curvePopup.hint = '云端无该表号的冻结数据';
-            return;
-          }
-          this.meterCurve = list;
-          this.fillPathRates(list);   // 云端数据仅展示层补齐（不回写云端）
-          this.$nextTick(() => this.drawCurve());
-        } catch (e) {
-          this.curveLoading = false;
-          this.curvePopup.hint = '云端查询异常';
-        }
-      },
-
-      // ===== 横屏弹窗尺寸实测：整体放在微信胶囊底部以下，不遮挡 ···/⊙ =====
       _ensurePopRect() {
         let sys;
         try { sys = uni.getSystemInfoSync(); } catch (e) { sys = {}; }
         const ww = sys.windowWidth || 375;
         const wh = sys.windowHeight || 700;
-        // 顶部从胶囊（右上角 ···/⊙）底部以下开始
-        let top = 12;
-        try {
-          const mb = uni.getMenuButtonBoundingClientRect();
-          if (mb && mb.bottom) top = mb.bottom + 10;
-        } catch (e) {}
+        let top = (sys.statusBarHeight || 0) + 12;
         if (!top || top > wh * 0.2) top = Math.round(wh * 0.15);  // 异常兜底
         const left = 8;
         const wrapW = ww - left * 2;          // 视觉宽（竖屏横向）
@@ -1155,24 +1071,12 @@
         this.popRect = { top, left, wrapW, wrapH, cw, ch, dpr: sys.pixelRatio || 2 };
       },
 
-      // ===== 绘制曲线（type=2d 同层渲染，跟随面板 CSS 旋转） =====
-      // 注意：不能取 fields({size:true}) 的返回尺寸——旋转后 boundingClientRect 返回的是
-      // 视觉包围盒（宽高对调），会导致缓冲区尺寸错位、图像拉伸失真、点选坐标错位。
-      // 必须直接用 _ensurePopRect 实测的面板坐标系尺寸 cw/ch。
       drawCurve() {
         const r = this.popRect;
-        if (!r) return;
-        uni.createSelectorQuery().in(this)
-          .select('#curvePopCanvas').fields({ node: true })
-          .exec(res => {
-            const canvas = res && res[0] && res[0].node;
-            if (!canvas) return;
-            canvas.width = Math.round(r.cw * r.dpr);
-            canvas.height = Math.round(r.ch * r.dpr);
-            const ctx = canvas.getContext('2d');
-            ctx.scale(r.dpr, r.dpr);
-            this._renderCurve(ctx, r.cw, r.ch);
-          });
+        if (!r || !this.curvePopup) return;
+        const ctx = uni.createCanvasContext('curvePopCanvas', this);
+        this._renderCurve(ctx, r.cw, r.ch);
+        ctx.draw();
       },
 
       _renderCurve(ctx, W, H) {
@@ -1188,12 +1092,12 @@
         const mapY = v => padT + (1 - v / 100) * plotH;
 
         // 网格 + Y 轴刻度（0/25/50/75/100）
-        ctx.strokeStyle = '#eef1f5';
-        ctx.lineWidth = 1;
-        ctx.fillStyle = '#8a94a6';
-        ctx.font = '10px sans-serif';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
+        ctx.setStrokeStyle('#eef1f5');
+        ctx.setLineWidth(1);
+        ctx.setFillStyle('#8a94a6');
+        ctx.setFontSize(10);
+        ctx.setTextAlign('left');
+        ctx.setTextBaseline('middle');
         [0, 25, 50, 75, 100].forEach(v => {
           const y = mapY(v);
           ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
@@ -1209,10 +1113,10 @@
         this._curvePoints = pts;
 
         // 路径成功率折线（null 处断开）
-        ctx.strokeStyle = '#2563EB';
-        ctx.lineWidth = 2;
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
+        ctx.setStrokeStyle('#2563EB');
+        ctx.setLineWidth(2);
+        ctx.setLineJoin('round');
+        ctx.setLineCap('round');
         ctx.beginPath();
         let started = false;
         data.forEach((d, i) => {
@@ -1223,7 +1127,7 @@
         ctx.stroke();
 
         // 数据点实心圆（可点击）
-        ctx.fillStyle = '#2563EB';
+        ctx.setFillStyle('#2563EB');
         pts.forEach(p => {
           ctx.beginPath();
           ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
@@ -1231,8 +1135,8 @@
         });
 
         // 时间轴刻度（均匀取 5~6 个，只显示 时:分）
-        ctx.fillStyle = '#8a94a6';
-        ctx.textBaseline = 'top';
+        ctx.setFillStyle('#8a94a6');
+        ctx.setTextBaseline('top');
         const n = data.length;
         const fmt = ts => (ts && ts.length >= 16) ? ts.slice(11, 16) : (ts || '');
         if (n === 1) {
@@ -1242,7 +1146,7 @@
           for (let k = 0; k < tickCount; k++) {
             const idx = Math.round((k / (tickCount - 1)) * (n - 1));
             const x = mapX(idx);
-            ctx.textAlign = k === 0 ? 'left' : (k === tickCount - 1 ? 'right' : 'center');
+            ctx.setTextAlign(k === 0 ? 'left' : (k === tickCount - 1 ? 'right' : 'center'));
             ctx.fillText(fmt(data[idx].freezeTimestamp), x, H - 16);
           }
         }
@@ -1331,7 +1235,6 @@
   .btn-start { background: linear-gradient(135deg, #2563EB, #1D4ED8); }
   .btn-resume { background: linear-gradient(135deg, #16a085, #0e7c6b); }
   .btn-danger { background: linear-gradient(135deg, #e67e22, #d35400); }
-  .btn-upload { background: linear-gradient(135deg, #8e44ad, #6c3483); }
   .btn-export { background: #27ae60; }
   .btn-clear-stats { background: #fff; color: #e74c3c; border: 2rpx solid #e74c3c; box-sizing: border-box; }
 

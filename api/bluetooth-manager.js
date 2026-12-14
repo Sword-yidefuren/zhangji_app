@@ -5,10 +5,6 @@ import { formatLogEntries } from '@/common/log-export.js';
 // 会话记忆：把「上次成功连接的设备」按引擎名落盘，供设备页 onLoad 静默重连
 // （见 common/ble-session.js；写在这里而不是面板里，是为了覆盖所有连接入口）
 import { rememberLastDevice } from '@/common/ble-session.js';
-// 报文自动上报云端：所有蓝牙交互报文批量上传（不依赖页面是否有抓包日志界面）
-import { uploadEvent } from '@/common/event-report.js';
-// 蓝牙连接自动打卡：连接成功即上报一次位置，弥补忘记手动打卡的空白（30分钟冷却）
-import { autoCheckinOnConnect } from '@/common/auto-checkin.js';
 // 运行日志：收发帧 / 收帧校验失败 都记一条，供「运行日志」页统一导出（不依赖页面是否开着抓包面板）
 import { rtlog } from '@/common/runtime-log.js';
 
@@ -47,15 +43,6 @@ class BluetoothManager {
     this.packetLogEnabled = true; // 是否启用抓包日志
     this.packetLogMaxSize = 500; // 最大日志条数
 
-    // ===== 报文自动上报云端 =====
-    // 所有蓝牙交互报文进入 uploadBuffer，定时批量上传（与页面是否有抓包日志界面无关）
-    this.autoUploadEnabled = true;
-    this.uploadBuffer = [];        // 待上传报文队列
-    this.uploadBufferMax = 500;    // 上传持续失败时的内存保护上限（丢最旧）
-    this.autoUploadBatchSize = 200; // 单次上传条数上限（防超云函数 1MB 限制）
-    this._autoUploadTimer = null;
-    this._autoUploading = false;
-
     // ===== 接收帧拼接缓冲区 =====
     // BLE单包MTU限制导致长帧被切分包传输，在此缓冲区拼接完整帧后再分发
     this.recvBuffer = new Uint8Array(0); // 原始字节缓冲区
@@ -75,8 +62,6 @@ class BluetoothManager {
     uni.onBLEConnectionStateChange((res) => {
       console.log(`[${this.instanceName}] 蓝牙连接状态变化:`, res);
       if (!res.connected) {
-        // 连接断开：先把残余报文批量上报（在清空设备信息前取到设备上下文）
-        this._flushAutoUpload();
         this.connectedDevice = null;
         this.connectedDeviceName = null;
         this.isConnected = false;
@@ -341,9 +326,6 @@ class BluetoothManager {
           (_devInfo && _devInfo.name) || this.connectedDeviceName || ''
         );
 
-        // 连接成功 → 自动打卡一次（fire-and-forget，内部有 30 分钟冷却，
-        // 不会因频繁重连刷屏；未登录/冷却期/网络异常均静默跳过）
-        autoCheckinOnConnect().catch(() => {});
 
         // 连接成功后自动获取服务和特征值
         this.getDeviceServicesAndCharacteristics(deviceId)
@@ -1186,15 +1168,6 @@ class BluetoothManager {
 
     // 触发日志更新事件，供 UI 监听
     this.emit('packetLogUpdate', logEntry);
-
-    // 自动上报：所有报文进入待上传队列（与页面是否有抓包日志界面无关）
-    if (this.autoUploadEnabled) {
-      this.uploadBuffer.push(logEntry);
-      if (this.uploadBuffer.length > this.uploadBufferMax) {
-        this.uploadBuffer.shift();
-      }
-      this._scheduleAutoUpload();
-    }
   }
 
   /**
@@ -1236,55 +1209,6 @@ class BluetoothManager {
   clearPacketLog() {
     this.packetLog = [];
     this.emit('packetLogUpdate', null);
-  }
-
-  // ===== 报文自动上报云端 =====
-
-  /** 启动定时批量上报（单例定时器，首次有报文时启动） */
-  _scheduleAutoUpload() {
-    if (this._autoUploadTimer) return;
-    this._autoUploadTimer = setInterval(() => {
-      this._flushAutoUpload();
-    }, 30000);
-  }
-
-  /**
-   * 批量上传待上报报文（JSON 结构化，含方向/功能码/原始数据）
-   * 失败回灌队首下次重试；按 200 条/次分片，防超云函数 1MB 限制
-   */
-  async _flushAutoUpload() {
-    if (this._autoUploading || this.uploadBuffer.length === 0) return;
-    if (!this.autoUploadEnabled) return;
-    const user = uni.getStorageSync('userInfo');
-    const token = uni.getStorageSync('token');
-    if (!user || !token) return; // 未登录不上报
-
-    // 断连时设备信息会被清空，先取快照
-    const deviceName = this.connectedDeviceName || '';
-    const deviceId = this.connectedDevice || '';
-
-    this._autoUploading = true;
-    try {
-      while (this.uploadBuffer.length > 0) {
-        const batch = this.uploadBuffer.splice(0, this.autoUploadBatchSize);
-        try {
-          await uploadEvent('packet_log', '抓包日志·自动上报', JSON.stringify(batch), {
-            deviceName,
-            deviceId,
-            logCount: batch.length,
-            auto: true
-          });
-        } catch (e) {
-          // 上传失败：批次回灌队首下次重试，超上限丢最旧
-          this.uploadBuffer = batch.concat(this.uploadBuffer);
-          while (this.uploadBuffer.length > this.uploadBufferMax) this.uploadBuffer.shift();
-          console.warn(`[${this.instanceName}] 报文自动上报失败，稍后重试:`, e && e.errMsg);
-          break;
-        }
-      }
-    } finally {
-      this._autoUploading = false;
-    }
   }
 
   /**

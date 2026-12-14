@@ -227,30 +227,9 @@
           },
           fail: err => {
             console.error('蓝牙适配器初始化失败', err);
-            // 隐私 API 管控拦截（errno 1025 / errMsg 含 privacy）：
-            // 主动拉起隐私授权弹窗，同意后重试一次
-            const isPrivacy = err && (err.errno === 1025 || /privacy/i.test(err.errMsg || ''));
-            if (isPrivacy && typeof uni.requirePrivacyAuthorize === 'function' && !this._privacyRetried) {
-              this._privacyRetried = true;
-              uni.requirePrivacyAuthorize({
-                success: () => {
-                  console.log('隐私授权成功，重试蓝牙初始化');
-                  this._privacyRetried = false;
-                  this.initBluetooth();
-                },
-                fail: () => {
-                  this._privacyRetried = false;
-                  this.searchStatus = '需同意隐私协议';
-                  uni.showModal({
-                    title: '蓝牙不可用',
-                    content: '蓝牙属微信隐私接口，需先同意《用户隐私保护指引》。请下拉刷新重试；若仍失败，请检查小程序后台是否已声明蓝牙隐私用途。',
-                    showCancel: false,
-                  });
-                },
-              });
-              return;
-            }
-            this.searchStatus = '蓝牙初始化失败';
+            this.searchStatus = '请开启蓝牙并允许附近设备权限';
+            uni.showModal({ title: '蓝牙初始化失败', showCancel: false,
+              content: '请检查系统蓝牙开关和附近设备权限。旧版 Android 扫描还需允许定位并打开位置服务。' });
           },
         });
       },
