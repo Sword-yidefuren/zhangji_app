@@ -253,8 +253,8 @@
           return false;
         }
         try {
-          const cs = bm.calculateChecksum(frameBytes);
-          const hex = [...frameBytes, cs].map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
+          // buildV2Frame 返回的帧已含 CS，这里不能再追加，否则掌机按错误帧长校验直接丢弃
+          const hex = frameBytes.map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
           await bm.sendCommandToDevice(did, hex);
           return true;
         } catch (e) {
