@@ -424,28 +424,13 @@ export default {
       if (!rows || rows.length === 0) { uni.showToast({ title: '暂无电表可导出', icon: 'none' }); return; }
       const buf = this._buildSearchXlsx(rows);
       if (!buf) { uni.showToast({ title: '导出失败', icon: 'none' }); return; }
-      // 必须用同步版：shareFileMessage 要求紧随用户 tap 手势，异步写完再调会被手势校验拒绝
       exportTextToFileSync(buf, null, {
         baseName: '电表搜索',
         ext: 'xlsx',
         failText: '导出失败',
-        shareSuccessText: '已转发',
-        onShareFail: (err, filePath, name) => {
-          try {
-            uni.openDocument({
-              filePath: filePath,
-              fileType: 'xlsx',
-              showMenu: true,
-              success: () => uni.showToast({ title: '文件已生成，可从右上角菜单转发', icon: 'none' }),
-              fail: () => uni.showToast({ title: '文件已生成，可手动发送', icon: 'none' })
-            });
-          } catch (e) {
-            uni.showToast({ title: '文件已生成，可手动发送', icon: 'none' });
-          }
-        }
       });
     },
-    // 真 .xlsx（SheetJS mini）：手机微信可直接预览；表号列存为文本，前导零不丢失
+    // 真 .xlsx（SheetJS mini）：表号列存为文本，前导零不丢失
     _buildSearchXlsx(rows) {
       try {
         const header = ['序号', '电表号', '网络ID', '信号强度'];

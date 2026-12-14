@@ -1,4 +1,4 @@
-# 从主仓库（小程序）同步共享代码，并重新打上 App 侧补丁
+﻿# 从主仓库（小程序）同步共享代码，并重新打上 App 侧补丁
 # 用法： .\tools\sync-shared.ps1 -Source "C:\Users\Sword\Desktop\电表小程序2.0"
 param([string]$Source = 'C:\Users\Sword\Desktop\电表小程序2.0')
 
@@ -8,16 +8,16 @@ $dst = Split-Path $PSScriptRoot -Parent
 # App 专属 BLE 写入节流与 645/FF 回包处理不能被小程序同名文件覆盖。
 # 这些文件如需吸收小程序的新改动，须逐文件对比后手工合并。
 Get-ChildItem (Join-Path $Source 'common') -Force |
-    Where-Object { $_.Name -notin @('app-mixin.js', 'app-645-bundle.js') } |
+    Where-Object { $_.Name -notin @('app-mixin.js', 'app-645-bundle.js', 'android-documents.js', 'node-import.js', 'log-export.js', 'runtime-log.js') } |
     Copy-Item -Destination (Join-Path $dst 'common') -Recurse -Force
 Get-ChildItem (Join-Path $Source 'api') -Force | Where-Object { $_.Name -ne 'bluetooth-manager.js' } |
     Copy-Item -Destination (Join-Path $dst 'api') -Recurse -Force
 Copy-Item "$Source\noise_common\*" (Join-Path $dst 'noise_common') -Recurse -Force
 Get-ChildItem (Join-Path $Source 'pages\handheld') -Filter '*.vue' -File |
-    Where-Object { $_.Name -ne 'meter-reading.vue' } |
+    Where-Object { $_.Name -notin @('meter-reading.vue','mobile-concentrator.vue','route-freeze.vue','noise-evaluate.vue','carrier-detect.vue','meter-search.vue','business-frame.vue') } |
     Copy-Item -Destination (Join-Path $dst 'pages\handheld') -Force
 Copy-Item "$Source\components\nav-back" (Join-Path $dst 'components\nav-back') -Recurse -Force
-foreach ($f in @('ble-settings.vue','ble-status-chip.vue','bluetooth-window.vue','packet-log.vue')) {
+foreach ($f in @('ble-settings.vue','ble-status-chip.vue')) {
     Copy-Item "$Source\components\$f" (Join-Path $dst 'components') -Force
 }
 Copy-Item "$Source\static\*" (Join-Path $dst 'static') -Recurse -Force

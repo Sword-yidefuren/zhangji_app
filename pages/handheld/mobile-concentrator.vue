@@ -66,7 +66,7 @@
           <text class="card-title-text">添加载波从节点</text>
         </view>
         <button class="btn-cmd" :disabled="uploadRunning" @click="handleUploadExcel">
-          {{ uploadRunning ? '上传中...' : '上传txt' }}
+          {{ uploadRunning ? '添加中...' : '导入 Excel / CSV / TXT' }}
         </button>
         <view class="upload-progress" v-if="uploadRunning">
           <text class="progress-text">{{ uploadMsg }}</text>
@@ -98,7 +98,8 @@
 
 <script>
   import authCheck from '@/common/app-mixin.js';
-  import * as XLSX from '../../common/xlsx.mini.js';
+  import { openDocumentBytes } from '@/common/android-documents.js';
+  import { parseNodeFile } from '@/common/node-import.js';
   import PacketLog from '@/components/packet-log.vue';
   import { exportTextToFile } from '@/common/log-export.js';
 
@@ -140,6 +141,7 @@
         uploadSuccess: 0,
         uploadFail: 0,
         _addNodeSeq: 0,
+        pageClosed: false,
         _globalBleHandler: null,
         statusBarHeight: 0,
       };
@@ -173,6 +175,7 @@
     },
 
     onUnload() {
+      this.pageClosed = true;
       if (this._ccoPollTimer) { clearInterval(this._ccoPollTimer); this._ccoPollTimer = null; }
       if (this._globalBleHandler) {
         uni.$off('GLOBAL_BLE_DATA_RECEIVED', this._globalBleHandler);
@@ -606,57 +609,41 @@
       // ==================== 添加载波从节点（带诊断日志） ====================
       async handleUploadExcel() {
         if (!this.checkConnection()) return;
-        uni.chooseMessageFile({
-          count: 1, type: 'file',
-          success: async (res) => {
-            const fp = res.tempFiles[0].path;
-            const fs = uni.getFileSystemManager();
-            let nodes = [];
-            console.log("【诊断-1】选择文件成功，文件路径为:", fp);
-            try {
-              const fb = fs.readFileSync(fp);
-              console.log("【诊断-2】读取文件原始 ArrayBuffer 成功，大小为:", fb.byteLength);
-              const uint8Bytes = new Uint8Array(fb);
-              //  核心兼容性修复：自动适配直接导出和 default 嵌套导出
-              const xlsxReader = XLSX.read || (XLSX.default && XLSX.default.read);
-              const xlsxUtils = XLSX.utils || (XLSX.default && XLSX.default.utils);
-              if (!xlsxReader || !xlsxUtils) throw new Error("XLSX 库未正确加载或导出项丢失");
-              const wb = xlsxReader(uint8Bytes, { type: 'array' });
-              const ws = wb.Sheets[wb.SheetNames[0]];
-              const rows = xlsxUtils.sheet_to_json(ws);
-              console.log("【诊断-3】Excel 成功解析出原始行数:", rows.length, "第一行样本:", rows[0]);
-              nodes = rows.map(r => ({
-                mac: String(r['表号'] || r['地址'] || r['MAC'] || r['表号 '] || '').trim().replace(/\s/g,''),
-                protocol: parseInt(r['协议'] || r['规约'] || '2', 10)
-              })).filter(n => /^[0-9A-Fa-f]{12}$/.test(n.mac));
-              console.log("【诊断-4】过滤并提取出合法电表数:", nodes.length, "首个样本:", nodes[0]);
-            } catch (e) {
-              console.error("【诊断-错误】XLSX 解析出现崩溃:", e);
-              try {
-                const text = fs.readFileSync(fp, 'utf-8');
-                const lines = text.split(/[\r\n]+/).filter(l => l.trim());
-                nodes = lines.map(l => {
-                  const parts = l.split(/[,\t]/);
-                  return { mac: (parts[0]||'').trim().replace(/\s/g,''), protocol: parseInt(parts[1]||'2',10) };
-                }).filter(n => /^[0-9A-Fa-f]{12}$/.test(n.mac));
-                console.log("【诊断-5】TXT 解析备用方案提取节点数:", nodes.length);
-              } catch (e2) {
-                console.error("【诊断-错误】TXT 解析亦失败:", e2);
+        const device = this.$bluetoothManager.getConnectionStatus().connectedDevice;
+        try {
+          const file = await openDocumentBytes();
+          if (!file || this.pageClosed) return;
+          const { nodes, skipped } = parseNodeFile(file);
+          if (!nodes.length) throw new Error('未找到有效节点，请检查12位表号及规约');
+          uni.showModal({
+            title: '确认添加到掌机',
+            content: '有效 ' + nodes.length + ' 条，跳过 ' + skipped + ' 条。首个表号 ' + nodes[0].mac + '。缺省规约为 02，确认继续？',
+            success: ({ confirm }) => {
+              if (!confirm || this.uploadRunning || !this.checkConnection()) return;
+              if (device !== this.$bluetoothManager.getConnectionStatus().connectedDevice) {
+                uni.showToast({ title: '掌机已更换，请重新导入', icon: 'none' });
+                return;
               }
-            }
-            if (nodes.length > 0) {
               this.startBatchUpload(nodes);
-            } else {
-              uni.showToast({ title: '未找到有效电表节点(需12位地址)', icon: 'none', duration: 3000 });
             }
-          }
-        });
+          });
+        } catch (e) {
+          uni.showToast({ title: e.message || '文件读取失败', icon: 'none', duration: 3000 });
+        }
       },
 
       async startBatchUpload(nodes) {
+        if (this.pageClosed || this.uploadRunning || !this.checkConnection()) return;
+        const device = this.$bluetoothManager.getConnectionStatus().connectedDevice;
         console.log("【诊断-6】开始批量异步发送，总个数:", nodes.length);
         this.uploadRunning = true; this.uploadSuccess = 0; this.uploadFail = 0; this.failedNodesList = [];
         for (let i = 0; i < nodes.length; i++) {
+          const current = this.$bluetoothManager.getConnectionStatus();
+          if (this.pageClosed || !current.isConnected || current.connectedDevice !== device || this.ccoStatus !== 'ready') {
+            this.uploadRunning = false;
+            if (!this.pageClosed) uni.showToast({ title: '连接已变化，已停止添加', icon: 'none' });
+            return;
+          }
           const n = nodes[i];
           this.uploadMsg = '正在添加: ' + n.mac;
           this.uploadProgress = (i+1) + '/' + nodes.length;
@@ -689,7 +676,6 @@
         console.log("【诊断-发送HEX】Seq: " + seq + ", 数据: " + hex);
         const bm = this.$bluetoothManager;
         const st = bm.getConnectionStatus();
-        bm.sendCommandToDevice(st.connectedDevice, hex);
         return new Promise((resolve) => {
           let timer = null;
           const handler = (res) => {
@@ -726,13 +712,17 @@
             resolve({ success: false, reason: '超时无响应' });
           }, timeoutMs);
           uni.$on('GLOBAL_BLE_DATA_RECEIVED', handler);
+          Promise.resolve().then(() => bm.sendCommandToDevice(st.connectedDevice, hex)).catch(() => {
+            clearTimeout(timer);
+            uni.$off('GLOBAL_BLE_DATA_RECEIVED', handler);
+            resolve({ success: false, reason: '蓝牙写入失败' });
+          });
         });
       },
 
       retryFailedNodes() {
-        if (this.failedNodesList.length === 0) return;
+        if (!this.failedNodesList.length || this.uploadRunning || !this.checkConnection()) return;
         const nodes = [...this.failedNodesList];
-        this.failedNodesList = [];
         this.startBatchUpload(nodes);
       },
 

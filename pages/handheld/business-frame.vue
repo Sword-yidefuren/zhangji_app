@@ -295,8 +295,6 @@
           content += '\n';
         });
 
-        // 用同步版：shareFileMessage 必须紧随用户 tap 手势调用，
-        // 异步版写完文件再转发会报 "can only be invoked by user TAP gesture"，只弹已保存不弹转发面板
         exportTextToFileSync(content, null, {
           baseName: '业务帧监控',
           ext: 'txt',

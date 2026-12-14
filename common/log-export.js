@@ -1,38 +1,4 @@
-/**
- * 日志 / 文本「复制 + 文件转发」公共模块
- * （packet-log 组件 / network.vue / param-config.vue / 各页导出按钮共用，避免各写一份）
- *
- * ── 本模块解决的三件事 ──
- *   1. formatLogEntries()   按「整条」边界组装日志文本，支持字符上限截断
- *   2. copyEntriesSmart()   把日志复制到剪贴板：超长自动整条截断 + 复制失败自动腰斩重试
- *      copyTextSmart()      复制任意单串文本（如 JSON），失败时可按调用方意愿降级到文件
- *   3. exportTextToFile()   写文件 + 转发/预览/仅保存，任一环节失败回落剪贴板
- *
- * ── 为什么要「失败后重试」而不是硬编码一个长度阈值 ──
- *   微信官方文档对 wx.setClipboardData 的 data **没有规定任何长度上限**（只有「必填、String」）。
- *   实测上限取决于「小程序 → 微信客户端 → 系统剪贴板」三层，随平台/系统/微信版本变化，
- *   网上流传的 1024 字节 / 10KB / 10MB 三种说法都【不是官方值】。
- *   所以这里【不判断「能不能复制」】，而是先按软阈值整条截断试一次，
- *   失败(fail)拿不到内容就按比例腰斩再试（最多 MAX_CLIPBOARD_RETRY 次），**跨机型自适配**。
- *
- * ── ⚠️ 截断必须落在「整条」边界上 ──
- *   绝对不要写 text.slice(0, N)。日志的「一条」通常是一整帧 HEX，
- *   从中间切断会让用户拿到半截报文，比「复制失败」更容易误导排查方向。
- *   本模块的截断一律以「条目」为单位，并在文本头部写明「共 X 条，本份仅含前 Y 条」。
- *
- * ── ⚠️ 文件名必须带时间戳 ──
- *   历史实现用过 '终端节点列表_YYYYMMDD.txt' 这种「只到天」的名字：同一天点两次会**覆盖**
- *   上一份，而上一份可能已经转发出去，用户回头找不到。统一走 buildTimestampedFileName()。
- *
- * ── ⚠️ uni.openDocument 的 fileType 取舍 ──
- *   官方文档列的 fileType 只有 doc/docx/xls/xlsx/ppt/pptx/pdf，并没有 txt/csv；
- *   但工程内既有的 txt 导出一直这么传且可用，故这里**沿用既有取值不变**（不改行为）。
- *   真正需要「转发给好友」时，优先走 wx.shareFileMessage（原生转发面板，不需要 fileType）。
- *
- * ── 与项目其它模块的约定一致 ──
- *   ESM 具名导出 + `@/common/log-export.js` 绝对路径；页面不得再自写复制/导出实现。
- *   本模块【不依赖 bluetooth-manager】，是纯工具函数，任何页面/组件都能直接用。
- */
+import { saveDocument } from './android-documents.js';
 
 /** 剪贴板软阈值（字符）。只用来决定「要不要先整条截断」，不作为「能否复制」的判据。 */
 export const CLIPBOARD_SOFT_LIMIT_CHARS = 20000;
@@ -54,34 +20,6 @@ function toast(title, icon) {
   try {
     uni.showToast({ title: String(title), icon: icon || 'none' });
   } catch (e) { /* 非页面上下文，忽略 */ }
-}
-
-function safeGetFileSystemManager() {
-  try {
-    if (typeof uni !== 'undefined' && typeof uni.getFileSystemManager === 'function') {
-      return uni.getFileSystemManager();
-    }
-  } catch (e) { /* 忽略 */ }
-  return null;
-}
-
-function safeDataPath() {
-  try {
-    if (typeof uni !== 'undefined' && uni.env && uni.env.USER_DATA_PATH) return uni.env.USER_DATA_PATH;
-  } catch (e) { /* 忽略 */ }
-  try {
-    if (typeof wx !== 'undefined' && wx.env && wx.env.USER_DATA_PATH) return wx.env.USER_DATA_PATH;
-  } catch (e) { /* 忽略 */ }
-  return '';
-}
-
-function canShareFile() {
-  return typeof wx !== 'undefined' && typeof wx.shareFileMessage === 'function';
-}
-
-function guessFileType(name) {
-  const m = /\.([A-Za-z0-9]+)\s*$/.exec(String(name || ''));
-  return m ? m[1].toLowerCase() : 'txt';
 }
 
 function formatLogDate(date) {
@@ -289,166 +227,16 @@ export function copyEntriesSmart(entries, options) {
   attemptCopy();
 }
 
-// ══════════════════════════════════════════════════════════════════
-// 写文件 + 转发 / 预览 / 仅保存
-// ══════════════════════════════════════════════════════════════════
-
-/**
- * 把文本写成文件并交给用户处理。三种模式：
- *   'preview'（默认）写完用 uni.openDocument({showMenu:true}) 打开，右上角菜单可转发/保存
- *   'share'          写完优先 wx.shareFileMessage 直接弹微信转发面板；
- *                    shareFileMessage 不可用（如开发者工具）时自动退回 'preview'
- *   'save'           只写文件并提示，不做任何跳转
- * 写文件失败 / 打开失败 → 自动回落剪贴板。
- *
- * @param {string} text 文件内容
- * @param {string} [fileName] 完整文件名；不传则由 options.baseName + options.ext 生成带时间戳的名字
- * @param {Object} [options]
- * @param {'preview'|'share'|'save'} [options.mode='preview']
- * @param {string} [options.baseName='export'] 自动生成文件名时的主干
- * @param {string} [options.ext='txt']
- * @param {string} [options.fileType] 覆盖 uni.openDocument 的 fileType（默认按扩展名推断）
- * @param {string} [options.shareSuccessText='已转发']
- * @param {string} [options.shareFailText='文件已生成，可手动发送']
- * @param {string} [options.previewSuccessText='文件已生成']
- * @param {string} [options.saveText='已保存到本地']
- * @param {string} [options.clipboardSuccessText='已复制到剪贴板']
- * @param {string} [options.failText='导出失败']
- * @param {string} [options.emptyText='无数据可导出']
- */
-export function exportTextToFile(text, fileName, options) {
-  const opts = options || {};
-  const mode = (opts.mode === 'share' || opts.mode === 'save') ? opts.mode : 'preview';
-
-  if (!text) { toast(opts.emptyText || '无数据可导出'); return; }
-
-  const name = fileName || buildTimestampedFileName(opts.baseName || 'export', opts.ext || 'txt');
-  const fileType = opts.fileType || guessFileType(name);
-
-  const fs = safeGetFileSystemManager();
-  const dir = safeDataPath();
-  if (!fs || !dir) { fallbackToClipboard(text, opts); return; }
-
-  const filePath = dir + '/' + name;
-
-  const openPreview = () => {
-    try {
-      uni.openDocument({
-        filePath: filePath,
-        fileType: fileType,
-        showMenu: true,
-        success: () => toast(opts.previewSuccessText || '文件已生成', 'success'),
-        fail: (err) => {
-          console.warn('[log-export] openDocument 失败', err);
-          fallbackToClipboard(text, opts);
-        }
-      });
-    } catch (e) {
-      console.warn('[log-export] openDocument 异常', e);
-      fallbackToClipboard(text, opts);
-    }
-  };
-
-  fs.writeFile({
-    filePath: filePath,
-    data: text,
-    encoding: 'utf-8',
-    success: () => {
-      if (mode === 'save') { toast(opts.saveText || '已保存到本地', 'success'); return; }
-
-      if (mode === 'share') {
-        if (!canShareFile()) { openPreview(); return; }
-        wx.shareFileMessage({
-          filePath: filePath,
-          fileName: name,
-          success: () => toast(opts.shareSuccessText || '已转发', 'success'),
-          fail: (err) => {
-            console.warn('[log-export] shareFileMessage 失败', err);
-            toast(opts.shareFailText || '文件已生成，可手动发送');
-          }
-        });
-        return;
-      }
-
-      openPreview();
-    },
-    fail: (err) => {
-      console.warn('[log-export] writeFile 失败', err);
-      fallbackToClipboard(text, opts);
-    }
-  });
-}
-
-function fallbackToClipboard(text, opts) {
-  copyTextSmart(text, {
-    successText: opts.clipboardSuccessText || '已复制到剪贴板',
-    failText: opts.failText || '导出失败'
-  });
-}
-
-/**
- * 同步版「写文件 + 直接弹微信转发面板」。
- *
- * ⚠️ 为什么需要同步版：wx.shareFileMessage 要求紧随用户 tap 手势调用。
- *   异步版 exportTextToFile 走 fs.writeFile 异步 success 回调后再调 shareFileMessage，
- *   在部分机型/微信版本上手势链已断，报
- *   「shareFileMessage:fail can only be invoked by user TAP gesture」——
- *   表现就是只弹「文件已生成」却不出现转发面板。
- *   本函数用 fs.writeFileSync 在手势链内同步写完、同步发起转发，绕开该限制。
- *
- * @param {string} text 文件内容
- * @param {string} [fileName] 完整文件名；不传则由 baseName/ext 生成带时间戳的名字
- * @param {Object} [options]
- * @param {string} [options.baseName='export'] 自动生成文件名时的主干
- * @param {string} [options.ext='txt']
- * @param {string} [options.shareSuccessText='已转发']
- * @param {string} [options.shareFailText='文件已生成，可手动发送']
- * @param {Function} [options.onShareFail] (err, filePath, name) => void；给了就接管失败处理（不再弹默认提示）
- */
-export function exportTextToFileSync(text, fileName, options) {
-  const opts = options || {};
-  if (!text) { toast(opts.emptyText || '无数据可导出'); return; }
-
-  const name = fileName || buildTimestampedFileName(opts.baseName || 'export', opts.ext || 'txt');
-  const fs = safeGetFileSystemManager();
-  const dir = safeDataPath();
-  if (!fs || !dir) { fallbackToClipboard(text, opts); return; }
-  const filePath = dir + '/' + name;
-
-  // 二进制数据（如 xlsx 的 ArrayBuffer）只能写文件，写失败不能回落剪贴板
-  const isBin = typeof ArrayBuffer !== 'undefined' && (text instanceof ArrayBuffer);
+// 旧页面沿用两个入口，系统选择保存位置和分享均为异步操作。
+export async function exportTextToFile(data, fileName, options = {}) {
+  if (!data) { toast(options.emptyText || '无数据可导出'); return; }
+  const name = fileName || buildTimestampedFileName(options.baseName || 'export', options.ext || 'txt');
   try {
-    if (isBin) fs.writeFileSync(filePath, text);
-    else fs.writeFileSync(filePath, text, 'utf-8');
+    await saveDocument(data, name, options.mode !== 'save');
   } catch (e) {
-    console.warn('[log-export] writeFileSync 失败', e);
-    if (isBin) toast(opts.failText || '导出失败');
-    else fallbackToClipboard(text, opts);
-    return;
+    console.warn('[文件导出]', e);
+    toast(e.message || '文件保存失败');
   }
-
-  if (!canShareFile()) {
-    // 无 shareFileMessage（开发者工具等）→ 打开预览，右上角菜单仍可转发/保存
-    try {
-      uni.openDocument({
-        filePath: filePath,
-        fileType: guessFileType(name),
-        showMenu: true,
-        success: () => toast(opts.previewSuccessText || '文件已生成', 'success'),
-        fail: (e2) => { console.warn('[log-export] openDocument 失败', e2); fallbackToClipboard(text, opts); }
-      });
-    } catch (e) { fallbackToClipboard(text, opts); }
-    return;
-  }
-
-  wx.shareFileMessage({
-    filePath: filePath,
-    fileName: name,
-    success: () => toast(opts.shareSuccessText || '已转发', 'success'),
-    fail: (err) => {
-      console.warn('[log-export] shareFileMessage 失败', err && err.errMsg);
-      if (typeof opts.onShareFail === 'function') { opts.onShareFail(err, filePath, name); return; }
-      toast(opts.shareFailText || '文件已生成，可手动发送');
-    }
-  });
 }
+
+export const exportTextToFileSync = exportTextToFile;
