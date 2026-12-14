@@ -6,10 +6,8 @@
     <!-- 顶部导航栏：左返回 / 中标题 / 右连接状态胶囊
          连接状态胶囊点开 = 底部连接抽屉（原来的「蓝牙连接」整屏 Tab 已取消） -->
     <view class="top-bar">
-      <!-- 统一返回按钮（easycom 自动注册，自带返回逻辑） -->
-      <view class="back-btn">
-        <nav-back />
-      </view>
+      <!-- 首页是入口页，没有上一级可返回，故不放返回箭头；保留左侧占位保持标题居中、胶囊靠右 -->
+      <view class="back-btn"></view>
       <text class="title">{{ pageTitle }}</text>
       <!-- 胶囊外面套一层 view：小程序里自定义组件的宿主元素默认不是块级，
            直接在 flex 行里放组件容易量不到尺寸，套个 view 最稳 -->
