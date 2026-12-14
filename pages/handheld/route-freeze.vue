@@ -929,6 +929,16 @@
         const totalSegs = sto.totalSegments;
         const segCounts = sto.segmentEntryCounts || [];
         this.readProgress.totalSegs = totalSegs;
+        if (!totalSegs) {
+          this.reading = false;
+          this.readProgress.msg = '掌机暂无冻结数据';
+          uni.showModal({
+            title: '掌机暂无冻结数据',
+            content: '掌机返回存储为空（总段数 0）。请先在掌机端配置并启动冻结任务，待采集到数据后再读取。',
+            showCancel: false,
+          });
+          return;
+        }
 
         // 2. 逐段读取（全部读取，不设段数上限；跳过空段）
         let skipped = 0;

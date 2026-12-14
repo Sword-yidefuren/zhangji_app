@@ -243,13 +243,25 @@
       // 组帧 → hex 字符串（含 CS）→ 发送
       async sendFrame(frameBytes) {
         const bm = this.$bluetoothManager;
-        const cs = bm.calculateChecksum(frameBytes);
-        const hex = [...frameBytes, cs].map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
         const did = this.getDeviceId();
-        if (!did) return;
+        if (!bm) {
+          uni.showToast({ title: '蓝牙引擎未就绪，请退出重进本页', icon: 'none', duration: 2500 });
+          return false;
+        }
+        if (!did) {
+          uni.showToast({ title: '未取到掌机地址，请断开重连', icon: 'none', duration: 2500 });
+          return false;
+        }
         try {
+          const cs = bm.calculateChecksum(frameBytes);
+          const hex = [...frameBytes, cs].map(b => b.toString(16).padStart(2, '0')).join(' ').toUpperCase();
           await bm.sendCommandToDevice(did, hex);
-        } catch (e) {}
+          return true;
+        } catch (e) {
+          const msg = (e && (e.errMsg || e.message)) || String(e);
+          uni.showToast({ title: '指令发送失败：' + msg, icon: 'none', duration: 3000 });
+          return false;
+        }
       },
 
       // ==================== 步骤一：读原档案 ====================
@@ -261,9 +273,9 @@
         this.baselineTotal = 0;
         this.baselineMeters = [];
         // 先 0x01 读档存基线
-        await this.sendFrame(buildReadBaseline());
+        if (!await this.sendFrame(buildReadBaseline())) { this._unlockRead(); return; }
         // 再 0x08 查基线清单（收到基线回包即视为读档完成）
-        await this.sendFrame(buildQueryBaseline());
+        if (!await this.sendFrame(buildQueryBaseline())) { this._unlockRead(); return; }
         // 兜底：若下位机不回包，10 秒后强制解锁，避免永久锁死
         if (this._readTimeout) clearTimeout(this._readTimeout);
         this._readTimeout = setTimeout(() => {
@@ -287,7 +299,11 @@
         this.step2Busy = true;
         this.regStatus = '已下发清空档案 + 启动注册…';
         // 先 0x02 清空 + 主动注册
-        await this.sendFrame(buildClearAndRegister());
+        if (!await this.sendFrame(buildClearAndRegister())) {
+          this.step2Busy = false;
+          this.regStatus = '指令发送失败，未改动掌机档案';
+          return;
+        }
         // 10 秒后连发两次 0x03 启动周期搜表（间隔 2 秒，确保下位机可靠收到）
         this._regTimer = setTimeout(async () => {
           this.regStatus = '已启动周期搜表，等待电表注册…';
@@ -312,7 +328,11 @@
         this.newMeters = [];
         this._querySeq = 0;
         // 缺省格式从序号 0 开始
-        await this.sendFrame(buildQueryNew(null));
+        if (!await this.sendFrame(buildQueryNew(null))) {
+          this.step3Busy = false;
+          this.step3Done = true;
+          return;
+        }
         // 兜底：若下位机迟迟不回包，8 秒后复位，避免一直转圈
         if (this._step3Timeout) clearTimeout(this._step3Timeout);
         this._step3Timeout = setTimeout(() => {
