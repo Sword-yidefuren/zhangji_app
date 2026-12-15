@@ -14,13 +14,15 @@ Get-ChildItem (Join-Path $Source 'api') -Force | Where-Object { $_.Name -ne 'blu
     Copy-Item -Destination (Join-Path $dst 'api') -Recurse -Force
 Copy-Item "$Source\noise_common\*" (Join-Path $dst 'noise_common') -Recurse -Force
 Get-ChildItem (Join-Path $Source 'pages\handheld') -Filter '*.vue' -File |
-    Where-Object { $_.Name -notin @('meter-reading.vue','mobile-concentrator.vue','route-freeze.vue','noise-evaluate.vue','carrier-detect.vue','meter-search.vue','business-frame.vue') } |
+    Where-Object { $_.Name -notin @('meter-reading.vue','mobile-concentrator.vue','route-freeze.vue','noise-evaluate.vue','carrier-detect.vue','meter-search.vue','business-frame.vue','handheld.vue') } |
     Copy-Item -Destination (Join-Path $dst 'pages\handheld') -Force
 Copy-Item "$Source\components\nav-back" (Join-Path $dst 'components\nav-back') -Recurse -Force
 foreach ($f in @('ble-settings.vue','ble-status-chip.vue')) {
     Copy-Item "$Source\components\$f" (Join-Path $dst 'components') -Force
 }
-Copy-Item "$Source\static\*" (Join-Path $dst 'static') -Recurse -Force
+# logo.png 是 App 专属图标（1024 独立 App 图标），不能被小程序 200×200 的旧图覆盖
+Get-ChildItem (Join-Path $Source 'static') -Force | Where-Object { $_.Name -ne 'logo.png' } |
+    Copy-Item -Destination (Join-Path $dst 'static') -Recurse -Force
 Copy-Item "$Source\uni_modules\uni-icons" (Join-Path $dst 'uni_modules\uni-icons') -Recurse -Force
 
 # 补丁：页面里的鉴权混入改成 App 版引擎混入

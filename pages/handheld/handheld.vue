@@ -29,6 +29,7 @@
             <uni-icons :type="item.icon" size="34" color="#2563EB"></uni-icons>
           </view>
           <text class="item-name">{{ item.name }}</text>
+          <text v-if="item.hint" class="item-hint">{{ item.hint }}</text>
         </view>
       </view>
     </scroll-view>
@@ -62,11 +63,11 @@
           { id: 1, name: '数据抄读', icon: 'scan' },
           { id: 2, name: '载波监控', icon: 'bars' },
           { id: 10, name: '路由分析', icon: 'map' },
-          { id: 11, name: '电表搜表', icon: 'search' },
+          { id: 11, name: '电表搜表', icon: 'search', hint: '需 CCO' },
           { id: 9, name: '噪声评估', icon: 'sound' },
           { id: 7, name: '业务帧监控', icon: 'chatboxes' },
-          { id: 4, name: '终端管理', icon: 'gear' },
-          { id: 6, name: '移动集中器', icon: 'location' },
+          { id: 4, name: '终端管理', icon: 'gear', hint: '需从节点模块' },
+          { id: 6, name: '移动集中器', icon: 'location', hint: '需 CCO' },
           { id: 8, name: '参数配置', icon: 'settings' }
         ],
         statusBarHeight: 0,
@@ -272,5 +273,13 @@
     color: #2c3e50;
     text-align: center;
     font-weight: 500;
+  }
+
+  /* 硬件前置条件（需 CCO / 需从节点模块）小字标注 */
+  .item-hint {
+    margin-top: 6rpx;
+    font-size: 20rpx;
+    color: #94a3b8;
+    text-align: center;
   }
 </style>
